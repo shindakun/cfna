@@ -1,11 +1,16 @@
 import { h, render } from 'preact';
-import { HexFieldView } from '../render/hexFieldView';
-import { Shell } from '../ui/Shell';
+import { App } from '../ui/App';
 import '../ui/styles.css';
+import { startApp } from './services';
+import { startOffline } from './updates';
 
-const canvas = document.querySelector<HTMLCanvasElement>('#map');
-const ui = document.querySelector<HTMLElement>('#ui');
-if (!canvas || !ui) throw new Error('index.html must contain #map and #ui.');
+const root = document.querySelector<HTMLElement>('#ui');
+if (!root) throw new Error('index.html must contain #ui.');
 
-render(h(Shell, { version: __BUILD_VERSION__ }), ui);
-new HexFieldView(canvas);
+const { services, notices } = await startApp();
+root.textContent = '';
+render(h(App, { services }), root);
+startOffline(import.meta.env.BASE_URL, notices.add).catch(() => {
+  // The app works without the offline copy.
+  notices.add({ id: 'offline', text: 'The browser did not store the app for offline use.' });
+});

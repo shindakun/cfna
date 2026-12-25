@@ -240,3 +240,59 @@ M2 started with two Opus agents in parallel:
 - Track B: `src/ui` and `src/app`: UI shell, engine worker, the adapter
   from the mail protocol to the real engine, and the M1 exit test that was
   still open.
+
+## 2026-12-25 M2 built: map view and UI shell
+
+Two Opus agents built M2 in parallel. The orchestrator checked the combined
+result.
+
+Track A, map view (`src/render`): the full theatre in 5 draw calls. One
+shader draws all terrain. Roads, railways, escarpments, rivers, place
+symbols and names. Counters from a canvas atlas with different marks for
+own seat, same side and enemy. Three levels of detail. Pan, wheel zoom,
+pinch zoom, tap, long press, hover. Picking by math. Rules:
+`docs/rules/13-map-view.md`.
+
+Track B, app and UI (`src/app`, `src/ui`): the adapter from the mail
+protocol to the real engine, the engine worker, hash routing, home, game
+setup, lobby, game screen with desktop panels and the phone bottom sheet,
+mail screen, settings, credits, service worker and manifest. Rules:
+`docs/rules/14-ui.md`.
+
+Checked by the orchestrator:
+
+- `npm run check`: exit 0. 43 test files, 415 tests passed, 1 skipped.
+- `npm run e2e`: 45 passed, 3 skipped (phone-only cases on the desktop
+  project).
+- The M1 exit test with the real engine now exists and passes: 2, 3 and 10
+  seats reach the same state hash after 3 windows.
+- Screenshots of the map lab page and the home page at 1280 by 800 and at
+  390 by 844: no console errors. The map shows relief, coast, roads, place
+  names and counters. The home page layout is clean on the phone size.
+
+Measured by Track A on this PC (RTX 3070, Chromium, phone viewport, 3,000
+counters): 16.7 ms median frame interval. First frame after `setMap`: 270
+to 755 ms; 2.4 s with the CPU slowed 6 times. No physical phone measured.
+
+Bundle: the home page chunk is 152 kB (55 kB gzip). The three.js and map
+chunk is 604 kB (157 kB gzip) and loads only for the game screen.
+
+Orchestrator changes: deleted the M0 placeholder
+`src/render/hexFieldView.ts`. Renamed `docs/rules/13-ui.md` to
+`14-ui.md`, because two documents had number 13, and changed the 6
+references.
+
+Open after M2, for M3:
+
+- The keyboard cannot pick a hex on the map.
+- Order entry, proxy, consent and reseat have no screens. Seats post empty
+  orders.
+- `UnitSprite` has no formation name. `UnitEchelon` has no army or battery.
+  `EnemyContact` has no kind or nation, so enemy counters show "?".
+- The protocol has no end-of-game message. The adapter keeps the last state.
+- `Session.exportLog()` leaves out messages that wait for verification.
+- Signature checks run on the main thread.
+- The map needs a loading state.
+- Far zoom: names cover some markers on the coast road.
+- `render-lab.html` ships to the site as a development page.
+- Not tested: Firefox, Safari, iOS, a screen reader, a physical phone.

@@ -1,0 +1,532 @@
+/** The map view: it joins the layers, the camera and the input. */
+import { type BufferGeometry, type Mesh, OrthographicCamera, Scene, WebGLRenderer } from 'three';
+import { type GridSize, decodeMap } from '../engine/index';
+import type {
+  HexRef,
+  MapSource,
+  MapView,
+  MapViewEvents,
+  OverlayKind,
+  PathOverlay,
+  PickResult,
+  UnitSprite,
+  ViewState,
+} from './api';
+import {
+  type CameraState,
+  type Viewport,
+  clampCamera,
+  fromViewState,
+  moveCamera,
+  sameCamera,
+  screenToWorld,
+  toViewState,
+  worldToScreen,
+  zoomLimits,
+} from './camera';
+import type { CounterSprite } from './counterLayout';
+import { type Bounds, type Point, clamp, hexToWorld, mapBounds, worldToGridHex } from './geometry';
+import { attachInput } from './input';
+import { LabelLayer } from './labels';
+import { createMapLines } from './mapLines';
+import { TABLE } from './palette';
+import { PathLayer, buildPaths, buildRing } from './paths';
+import { readPlaces } from './places';
+import { TerrainLayer } from './terrain';
+import { LayerOrder, createSharedUniforms } from './uniforms';
+import { UnitLayer } from './units';
+
+const MAX_PIXEL_RATIO = 2;
+const MOVE_MS = 320;
+/** Time constant of the glide after a drag. */
+const GLIDE_MS = 325;
+const GLIDE_STOP = 0.02;
+const DOUBLE_TAP_ZOOM = 2;
+const KEY_ZOOM = 1.4;
+const KEY_PAN_PX = 120;
+/** The first view shows the whole theatre only when the hexes are at least this large. */
+const FIRST_PX_MIN = 5;
+
+interface Motion {
+  /** Returns the camera at a time after the start, or null at the end. */
+  at(elapsed: number): { camera: CameraState; done: boolean };
+  start: number | null;
+}
+
+interface MapLayers {
+  readonly grid: GridSize;
+  readonly bounds: Bounds;
+  readonly terrain: TerrainLayer;
+  readonly lines: Mesh<BufferGeometry>;
+  readonly labels: LabelLayer;
+}
+
+export interface RenderStats {
+  readonly frames: number;
+  readonly drawCalls: number;
+  readonly triangles: number;
+  readonly textureBytes: number;
+  readonly bufferBytes: number;
+  readonly level: string;
+  readonly counters: number;
+}
+
+/** The class has a few more methods than MapView. Only the lab page and the tests use them. */
+export class ThreeMapView implements MapView {
+  private readonly renderer: WebGLRenderer;
+  private readonly scene = new Scene();
+  private readonly glCamera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+  private readonly shared = createSharedUniforms();
+  private readonly units: UnitLayer;
+  private readonly paths: PathLayer;
+  private readonly ring: PathLayer;
+  private readonly observer: ResizeObserver;
+  private readonly stopInput: () => void;
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  private layers: MapLayers | null = null;
+  private overlay: { kind: OverlayKind; values?: Uint8Array } = { kind: 'none' };
+  private highlight: readonly HexRef[] = [];
+  private viewport: Viewport = { width: 1, height: 1 };
+  private camera: CameraState = { x: 0, y: 0, pixelsPerHex: 32 };
+  /** The app chose a view before the map came. */
+  private viewIsSet = false;
+  private reported: CameraState | null = null;
+  private motion: Motion | null = null;
+  private frame = 0;
+  private frames = 0;
+  private hovering = false;
+  /** The label geometry is new and does not know the counters. */
+  private labelsAreNew = false;
+
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly events: MapViewEvents,
+  ) {
+    // The shaders smooth all edges, so the view needs no multisampling and no depth buffer.
+    this.renderer = new WebGLRenderer({
+      canvas,
+      antialias: false,
+      depth: false,
+      alpha: false,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setClearColor(TABLE);
+    this.glCamera.position.z = 5;
+    this.units = new UnitLayer(this.shared);
+    this.paths = new PathLayer(this.shared);
+    this.ring = new PathLayer(this.shared, LayerOrder.Rings);
+    this.scene.add(this.units.mesh, this.paths.mesh, this.ring.mesh);
+
+    canvas.style.touchAction = 'none';
+    canvas.style.userSelect = 'none';
+    canvas.style.setProperty('-webkit-user-select', 'none');
+    canvas.style.setProperty('-webkit-touch-callout', 'none');
+    if (!canvas.hasAttribute('tabindex')) canvas.tabIndex = 0;
+
+    this.stopInput = attachInput(canvas, {
+      onPress: () => {
+        this.motion = null;
+      },
+      onDragStart: () => this.leave(),
+      onMove: (from, to, factor) => this.move(from, to, factor),
+      onFling: (speed) => this.glide(speed),
+      onTap: (at) => {
+        const pick = this.pick(at, true);
+        if (pick) events.onPick?.(pick);
+      },
+      onDoubleTap: (at) => this.zoomBy(at, DOUBLE_TAP_ZOOM),
+      onLongPress: (at) => this.context(at),
+      onContextMenu: (at) => this.context(at),
+      onWheelZoom: (at, factor) => {
+        this.motion = null;
+        this.move(at, at, factor);
+      },
+      onHover: (at) => {
+        const pick = at && this.pick(at, false);
+        if (!pick) this.leave();
+        else {
+          this.hovering = true;
+          events.onHover?.(pick);
+        }
+      },
+      onKeyPan: (x, y) => this.keyPan(x, y),
+      onKeyZoom: (direction) => this.zoomBy(this.middle(), direction > 0 ? KEY_ZOOM : 1 / KEY_ZOOM),
+    });
+    canvas.addEventListener('webglcontextrestored', this.onRestored);
+    this.observer = new ResizeObserver(() => this.resize());
+    this.observer.observe(canvas);
+    this.resize();
+  }
+
+  setMap(source: MapSource): void {
+    const map = decodeMap(source.bin);
+    this.disposeLayers();
+    const places = readPlaces(source.json);
+    const canalEnds = ['port-said', 'suez'].flatMap((id) => {
+      const place = places.find((p) => p.id === id);
+      return place ? [hexToWorld(place.hex)] : [];
+    });
+    const bounds = mapBounds(map);
+    const layers = {
+      grid: { cols: map.cols, rows: map.rows },
+      bounds,
+      terrain: new TerrainLayer(map, this.shared),
+      lines: createMapLines(map, canalEnds, this.shared),
+      labels: new LabelLayer(map, source.json, this.shared),
+    };
+    this.layers = layers;
+    this.scene.add(layers.terrain.mesh, layers.lines, layers.labels.symbols, layers.labels.names);
+    layers.labels.setPixelRatio(this.shared.uDpr.value);
+    this.labelsAreNew = true;
+    layers.terrain.setOverlay(this.overlay.kind, this.overlay.values);
+    layers.terrain.setHighlight(this.highlight);
+
+    if (!this.viewIsSet) {
+      const { min } = zoomLimits(this.viewport, bounds);
+      const whole = min >= FIRST_PX_MIN;
+      const count = Math.max(places.length, 1);
+      const at = places.reduce(
+        (sum, place) => {
+          const p = hexToWorld(place.hex);
+          return { x: sum.x + p.x / count, y: sum.y + p.y / count };
+        },
+        { x: 0, y: 0 },
+      );
+      this.camera =
+        whole || places.length === 0
+          ? {
+              x: (bounds.minX + bounds.maxX) / 2,
+              y: (bounds.minY + bounds.maxY) / 2,
+              pixelsPerHex: min,
+            }
+          : { ...at, pixelsPerHex: FIRST_PX_MIN };
+    }
+    this.setCamera(this.camera);
+    this.invalidate();
+  }
+
+  setUnits(units: readonly UnitSprite[]): void {
+    this.units.setUnits(units);
+    this.invalidate();
+  }
+
+  setSelection(unitIds: readonly number[], hex: HexRef | null): void {
+    this.units.setSelected(unitIds);
+    this.ring.set(hex ? buildRing(hex) : buildPaths([]));
+    this.invalidate();
+  }
+
+  setPaths(paths: readonly PathOverlay[]): void {
+    this.paths.set(buildPaths(paths));
+    this.invalidate();
+  }
+
+  setHighlight(hexes: readonly HexRef[]): void {
+    this.highlight = hexes;
+    this.layers?.terrain.setHighlight(hexes);
+    this.invalidate();
+  }
+
+  setOverlay(kind: OverlayKind, values?: Uint8Array): void {
+    this.overlay = values ? { kind, values } : { kind };
+    this.layers?.terrain.setOverlay(kind, values);
+    this.invalidate();
+  }
+
+  getView(): ViewState {
+    return toViewState(this.camera);
+  }
+
+  setView(view: ViewState, animate = false): void {
+    this.viewIsSet = true;
+    this.goTo(fromViewState(view), animate);
+  }
+
+  focus(hex: HexRef, animate = false): void {
+    this.viewIsSet = true;
+    this.goTo({ ...hexToWorld(hex), pixelsPerHex: this.camera.pixelsPerHex }, animate);
+  }
+
+  resize(): void {
+    const { clientWidth, clientHeight } = this.canvas;
+    if (clientWidth === 0 || clientHeight === 0) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
+    const { width, height } = this.viewport;
+    if (width === clientWidth && height === clientHeight && dpr === this.shared.uDpr.value) return;
+    this.viewport = { width: clientWidth, height: clientHeight };
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(clientWidth, clientHeight, false);
+    this.renderer.getDrawingBufferSize(this.shared.uScreen.value);
+    this.shared.uDpr.value = dpr;
+    this.layers?.labels.setPixelRatio(dpr);
+    this.labelsAreNew = true;
+    this.setCamera(this.camera);
+    this.invalidate();
+    // A new size clears the canvas. Draw at once to prevent a blank frame.
+    this.draw();
+  }
+
+  dispose(): void {
+    cancelAnimationFrame(this.frame);
+    this.motion = null;
+    this.observer.disconnect();
+    this.stopInput();
+    this.canvas.removeEventListener('webglcontextrestored', this.onRestored);
+    this.disposeLayers();
+    this.units.dispose();
+    this.paths.dispose();
+    this.ring.dispose();
+    this.renderer.dispose();
+  }
+
+  /** The hex under a point of the canvas, in CSS pixels. Null when the point is off the map. */
+  hexAt(at: Point): HexRef | null {
+    if (!this.layers) return null;
+    return worldToGridHex(this.layers.grid, screenToWorld(this.camera, this.viewport, at));
+  }
+
+  /** The canvas point of a hex centre, in CSS pixels. */
+  hexToScreen(hex: HexRef): Point {
+    return worldToScreen(this.camera, this.viewport, hexToWorld(hex));
+  }
+
+  /** The counter under a world point, for the tests. */
+  counterAt(world: Point): CounterSprite | null {
+    return this.units.counterAt(world, this.camera.pixelsPerHex);
+  }
+
+  stats(): RenderStats {
+    let bufferBytes = 0;
+    this.scene.traverse((object) => {
+      const { geometry } = object as Mesh<BufferGeometry>;
+      if (!geometry) return;
+      for (const attribute of Object.values(geometry.attributes)) {
+        bufferBytes += attribute.array.byteLength;
+      }
+      bufferBytes += geometry.index?.array.byteLength ?? 0;
+    });
+    const { level, counters } = this.units.detail;
+    const { labels, terrain } = this.layers ?? {};
+    return {
+      frames: this.frames,
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      textureBytes: Math.round(
+        this.units.textureBytes + (labels?.textureBytes ?? 0) + (terrain?.textureBytes ?? 0),
+      ),
+      bufferBytes,
+      level,
+      counters,
+    };
+  }
+
+  /** Draws one frame now and waits for the GPU. The lab page uses it to measure frame time. */
+  drawAndWait(): void {
+    this.draw();
+    const gl = this.renderer.getContext();
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  }
+
+  /** The colour of one pixel of a new frame, as [red, green, blue]. */
+  readPixel(at: Point): [number, number, number] {
+    this.draw();
+    const gl = this.renderer.getContext();
+    const dpr = this.shared.uDpr.value;
+    const pixel = new Uint8Array(4);
+    const y = gl.drawingBufferHeight - 1 - Math.floor(at.y * dpr);
+    gl.readPixels(Math.floor(at.x * dpr), y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    return [pixel[0]!, pixel[1]!, pixel[2]!];
+  }
+
+  private readonly onRestored = (): void => {
+    // The WebGLRenderer has a listener too. It starts first and builds its state again.
+    this.renderer.setClearColor(TABLE);
+    this.invalidate();
+  };
+
+  private disposeLayers(): void {
+    if (!this.layers) return;
+    const { terrain, lines, labels } = this.layers;
+    this.scene.remove(terrain.mesh, lines, labels.symbols, labels.names);
+    terrain.dispose();
+    lines.geometry.dispose();
+    (lines.material as { dispose(): void }).dispose();
+    labels.dispose();
+    this.layers = null;
+  }
+
+  private middle(): Point {
+    return { x: this.viewport.width / 2, y: this.viewport.height / 2 };
+  }
+
+  private pick(at: Point, onCounter: boolean): PickResult | null {
+    const world = screenToWorld(this.camera, this.viewport, at);
+    const exact = this.hexAt(at);
+    const counter = onCounter ? this.units.counterAt(world, this.camera.pixelsPerHex) : null;
+    const hex = this.markerHex(counter) ?? exact;
+    if (!hex) return null;
+    const ids = this.units.index.at(hex).map((unit) => unit.id);
+    // The counter under the pointer comes first.
+    const touched = counter?.units.length === 1 ? counter.units[0] : undefined;
+    const units =
+      touched !== undefined && ids.includes(touched)
+        ? [touched, ...ids.filter((id) => id !== touched)]
+        : ids;
+    return { hex, units };
+  }
+
+  /** At far zoom a tap on a formation marker picks the hex that the marker stands on. */
+  private markerHex(counter: CounterSprite | null): HexRef | null {
+    return counter && this.units.detail.level === 'far' ? counter.hex : null;
+  }
+
+  private context(at: Point): void {
+    this.motion = null;
+    // An order can go to the exact hex below a marker, so a marker does not catch this event.
+    const exact = this.units.detail.level === 'far';
+    const pick = this.pick(at, !exact);
+    if (!pick) return;
+    const box = this.canvas.getBoundingClientRect();
+    this.events.onContext?.(pick, at.x + box.left, at.y + box.top);
+  }
+
+  private leave(): void {
+    if (!this.hovering) return;
+    this.hovering = false;
+    this.events.onHover?.(null);
+  }
+
+  private get bounds(): Bounds | null {
+    return this.layers?.bounds ?? null;
+  }
+
+  private setCamera(camera: CameraState): void {
+    const next = this.bounds ? clampCamera(camera, this.viewport, this.bounds) : camera;
+    if (sameCamera(next, this.camera)) return;
+    this.camera = next;
+    this.invalidate();
+  }
+
+  private move(from: Point, to: Point, factor: number): void {
+    if (!this.bounds) return;
+    this.setCamera(moveCamera(this.camera, this.viewport, this.bounds, from, to, factor));
+  }
+
+  private goTo(target: CameraState, animate: boolean): void {
+    this.motion = null;
+    if (!animate || !this.bounds || this.reducedMotion.matches) {
+      this.setCamera(target);
+      return;
+    }
+    const from = this.camera;
+    const to = clampCamera(target, this.viewport, this.bounds);
+    this.animate((elapsed) => {
+      const t = clamp(elapsed / MOVE_MS, 0, 1);
+      const ease = 1 - (1 - t) ** 3;
+      const mix = (a: number, b: number) => a + (b - a) * ease;
+      const camera = {
+        x: mix(from.x, to.x),
+        y: mix(from.y, to.y),
+        pixelsPerHex: from.pixelsPerHex * (to.pixelsPerHex / from.pixelsPerHex) ** ease,
+      };
+      return { camera: t < 1 ? camera : to, done: t >= 1 };
+    });
+  }
+
+  /** Zooms about a screen point. The point keeps its place in each frame of the animation. */
+  private zoomBy(at: Point, factor: number): void {
+    const { bounds } = this;
+    if (!bounds) return;
+    const from = this.camera;
+    const zoom = (f: number) => moveCamera(from, this.viewport, bounds, at, at, f);
+    if (this.reducedMotion.matches) {
+      this.motion = null;
+      this.setCamera(zoom(factor));
+      return;
+    }
+    this.animate((elapsed) => {
+      const t = clamp(elapsed / MOVE_MS, 0, 1);
+      return { camera: zoom(factor ** (1 - (1 - t) ** 3)), done: t >= 1 };
+    });
+  }
+
+  private keyPan(x: number, y: number): void {
+    const { pixelsPerHex } = this.camera;
+    this.goTo(
+      {
+        x: this.camera.x + (x * KEY_PAN_PX) / pixelsPerHex,
+        y: this.camera.y - (y * KEY_PAN_PX) / pixelsPerHex,
+        pixelsPerHex,
+      },
+      true,
+    );
+  }
+
+  private glide(speed: Point): void {
+    if (this.reducedMotion.matches) return;
+    const from = this.camera;
+    const total = Math.hypot(speed.x, speed.y);
+    const end = GLIDE_MS * Math.log(total / GLIDE_STOP);
+    this.animate((elapsed) => {
+      const distance = GLIDE_MS * (1 - Math.exp(-elapsed / GLIDE_MS));
+      const camera = {
+        x: from.x - (speed.x * distance) / from.pixelsPerHex,
+        y: from.y + (speed.y * distance) / from.pixelsPerHex,
+        pixelsPerHex: from.pixelsPerHex,
+      };
+      return { camera, done: elapsed >= end };
+    });
+  }
+
+  private animate(at: Motion['at']): void {
+    this.motion = { at, start: null };
+    this.invalidate();
+  }
+
+  /** Asks for one frame. No loop runs when nothing changes. */
+  private invalidate(): void {
+    this.frame ||= requestAnimationFrame(this.onFrame);
+  }
+
+  private readonly onFrame = (time: number): void => {
+    this.frame = 0;
+    // A move to a different screen can change the pixel ratio and keep the canvas size.
+    if (Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO) !== this.shared.uDpr.value)
+      this.resize();
+    const { motion } = this;
+    if (motion) {
+      motion.start ??= time;
+      const { camera, done } = motion.at(time - motion.start);
+      if (done) this.motion = null;
+      this.setCamera(camera);
+      if (this.motion) this.invalidate();
+    }
+    this.draw();
+    // Only a frame reports the view. No event starts inside a call from the app.
+    if (!this.reported || !sameCamera(this.reported, this.camera)) {
+      this.reported = this.camera;
+      this.events.onViewChange?.(toViewState(this.camera));
+    }
+  };
+
+  private draw(): void {
+    const { x, y, pixelsPerHex } = this.camera;
+    const { width, height } = this.viewport;
+    this.shared.uPx.value = pixelsPerHex;
+    const { glCamera } = this;
+    glCamera.left = -width / 2 / pixelsPerHex;
+    glCamera.right = width / 2 / pixelsPerHex;
+    glCamera.top = height / 2 / pixelsPerHex;
+    glCamera.bottom = -height / 2 / pixelsPerHex;
+    glCamera.position.x = x;
+    glCamera.position.y = y;
+    glCamera.updateProjectionMatrix();
+    if (this.units.update(pixelsPerHex) || this.labelsAreNew) {
+      const { index, counters, layoutPx, detail } = this.units;
+      this.layers?.labels.arrange(index, counters, detail.level === 'far', layoutPx);
+      this.labelsAreNew = false;
+    }
+    this.renderer.render(this.scene, glCamera);
+    this.frames += 1;
+  }
+}
