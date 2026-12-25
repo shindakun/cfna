@@ -1,0 +1,111 @@
+# Build Log
+
+Newest entry last. Each entry states what changed, what was checked, and
+what is open.
+
+## 2026-12-25 Project start
+
+Checked:
+
+- `github.com/shindakun/cfna` is public and empty. `Z:\Code\cfna` was empty.
+- No published game has the title "A Call for North Africa" (web search).
+- Tool versions read from npm: three 0.188.0, TypeScript 7.1.2, Vite 8.4.6,
+  Vitest 5.1.2, Playwright 1.66.1, fflate 0.8.4, @noble/hashes 2.5.1.
+- GitHub Action tags read from GitHub: checkout v7.0.1, setup-node v7.2.0,
+  configure-pages v6.0.0, upload-pages-artifact v5.0.1, deploy-pages v5.0.1.
+- Local: Node 26.13.1, git 2.56.0, `gh` signed in with `repo` and `workflow`
+  scopes.
+
+Decided with the owner:
+
+- Original rules and content. The 1978 SPI game sets the target for scale
+  and depth only. No copied text, tables, map or counters.
+- Monster scale: full theatre, battalion units.
+- Turn exchange by link. File when the link is too long.
+
+Decided in design:
+
+- Simultaneous orders, 7 day-steps per weekly turn.
+- Commit and reveal protocol. One message per player per window.
+- Integer-only deterministic engine in a Web Worker.
+- 10 km pointy-top hexes. Map from public geographic data.
+
+Written: `docs/DESIGN.md`, `docs/MILESTONES.md`, `docs/AGENTS.md`.
+
+Open: M0.
+
+## 2026-12-25 Change: 2 to 10 players
+
+The owner set the player count at up to 10.
+
+Changed in `docs/DESIGN.md`:
+
+- Two teams, 2 to 10 seats. Section 8.4 defines seats, commands and the
+  commander-in-chief seat.
+- Section 12.4: all players commit, then all players reveal, in one shared
+  thread. Two messages per player per window. Bundles let a player catch up.
+- Section 12.5: Ed25519 signature on each message.
+- Section 12.6: proxy orders and reseat for absent players.
+- Engine interface: orders are keyed by seat.
+
+Changed in `docs/MILESTONES.md`: M1 and M3 exit tests use 3 and 10 seats.
+
+## 2026-12-25 Correction: player count applied everywhere
+
+The first pass of the 10-player change missed files. A search of the repo
+for two-player wording found them. All are now changed.
+
+- `README.md`, `package.json` description.
+- `docs/DESIGN.md`: goal 6, non-goals (no team chat), 5.3, 8.1, 8.2 (the
+  commander-in-chief declares a battle week), 11.6 (team victory), 12.3,
+  13.3, 13.4, 13.5 (setup, lobby, command screen, unit marking by owner),
+  14 (three-seat e2e test).
+- `docs/MILESTONES.md`: M2 (setup and lobby), M3 (seats in the engine, mail
+  status), M8 (commander-in-chief functions), M9 (command lists per seat
+  count).
+
+The first run of the edit script did nothing: a shell quoting error. The
+search after it still showed 7 stale lines. The second run applied all
+edits with no missed replacement.
+
+Checked after the second run: the search for two-player wording in
+`README.md`, `package.json`, `docs`, `src`, `tools`, `data` matches only
+this log entry. The entry "One message per player per window" in the first
+log entry is history and stays.
+
+Rule from now on: after each design change, search the whole repo for the
+old wording before the change is reported as done.
+
+## 2026-12-25 M0 Foundation built
+
+One Opus agent built M0. The orchestrator ran the checks again.
+
+Built: package setup, strict TypeScript, Vite, Vitest, Playwright (desktop
+and phone projects), ESLint with the engine layer rule, Prettier, the CI and
+deploy workflow, a Preact shell, a placeholder three.js hex view with pan
+and zoom, layer READMEs.
+
+Checked by the orchestrator:
+
+- `npm run check`: exit 0.
+- `npm run e2e`: 2 passed (desktop, phone).
+
+Changes to the design from M0 findings:
+
+- TypeScript: 7.1.2 runs the type check. ESLint uses the 6.0.2 API, because
+  typescript-eslint 8.77.0 does not accept TypeScript 7. Section 5.2 states
+  this.
+- Section 5.1: only `app` imports `ui`.
+
+Known problems:
+
+- One `npm view` call by the agent wrote a log and a cache entry to
+  `C:\Users\layto\AppData\Local\npm-cache`. The files are still there.
+- Playwright's headless shell draws a dark band under an overlay. The config
+  uses `channel: 'chromium'`. Keep it.
+- `npm audit` reports 6 findings (4 moderate, 2 high) in a dev-only parser
+  chain under `@preact/preset-vite`. No runtime code ships from it.
+- The JS bundle is 552 kB (139 kB gzip). M2 splits it.
+- ESLint enforces the layer rule for `engine` only.
+- Not tested: Firefox, WebKit, a physical phone.
+- No licence file. The owner has not chosen a licence.

@@ -1,0 +1,8 @@
+{
+  // Code that runs in Node. The e2e tests also run callbacks in the page, so the DOM types stay.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["*.config.ts", "tools", "tests"]
+}
