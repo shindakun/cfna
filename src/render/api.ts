@@ -24,7 +24,8 @@ export type UnitKind =
   | 'air';
 
 /** Size mark above the unit symbol. */
-export type UnitEchelon = 'company' | 'battalion' | 'regiment' | 'brigade' | 'division' | 'corps';
+export type UnitEchelon =
+  'battery' | 'company' | 'battalion' | 'regiment' | 'brigade' | 'division' | 'corps' | 'army';
 
 /** One counter on the map. The app builds this list from the engine's side view. */
 export interface UnitSprite {
@@ -41,7 +42,18 @@ export interface UnitSprite {
   readonly strength: number;
   /** Id of the parent formation. The view groups counters by it at far zoom. */
   readonly formation: number;
+  /** Short name of the parent formation, for example '7 Armd'. A far marker shows it. */
+  readonly formationLabel?: string;
 }
+
+/** One step of a counter in a replay. */
+export interface UnitMove {
+  readonly id: number;
+  readonly to: HexRef;
+}
+
+/** A short mark for an event of a replay. */
+export type FlashKind = 'contact' | 'stop' | 'control';
 
 /** The map data that the view draws. Bytes of theatre.bin and the parsed theatre.json. */
 export interface MapSource {
@@ -80,6 +92,13 @@ export interface MapViewEvents {
   /** Pointer over a hex. Mouse only. Null when the pointer leaves the map. */
   onHover?(pick: PickResult | null): void;
   onViewChange?(view: ViewState): void;
+  /**
+   * The keyboard cursor is on a new hex. It also fires when the cursor appears: the canvas has the
+   * focus and the player pressed an arrow key. The app speaks the hex.
+   */
+  onCursor?(hex: HexRef): void;
+  /** The first frame with the map is on the canvas. It fires one time for each setMap call. */
+  onReady?(): void;
 }
 
 export interface MapView {
@@ -94,9 +113,32 @@ export interface MapView {
   setView(view: ViewState, animate?: boolean): void;
   /** Centres the map on a hex. */
   focus(hex: HexRef, animate?: boolean): void;
+  /** Shows all these hexes, with a margin. An empty list changes nothing. */
+  fitHexes?(hexes: readonly HexRef[], animate?: boolean): void;
+  /** The canvas point of a hex centre in CSS pixels. Null when it is not on the screen. */
+  hexToScreen(hex: HexRef): { readonly x: number; readonly y: number } | null;
+  /**
+   * Moves counters to new hexes with no new setUnits call. The view then holds the new positions.
+   * The promise resolves at the end, or when the next moveUnits, setUnits or dispose call stops the
+   * animation. With reduced motion, or with a duration of 0, the counters jump. The view ignores an
+   * unknown id.
+   */
+  moveUnits?(moves: readonly UnitMove[], durationMs: number): Promise<void>;
+  /** Shows a mark on a hex for about one second. */
+  flash?(hex: HexRef, kind: FlashKind): void;
   /** Call when the canvas size changed. The view also watches its own size. */
   resize(): void;
   dispose(): void;
 }
 
+/**
+ * The error of CreateMapView when the browser gives no WebGL context. `message` is plain text for
+ * the player. The class is `MapViewError` in errors.ts, which does not load three.js.
+ */
+export interface MapViewFailure extends Error {
+  readonly name: 'MapViewError';
+  readonly code: 'webgl-unavailable';
+}
+
+/** Throws a MapViewFailure when the browser gives no WebGL context. */
 export type CreateMapView = (canvas: HTMLCanvasElement, events: MapViewEvents) => MapView;

@@ -5,12 +5,14 @@ import { encodeMapFile, handleRequest, transferables } from './engineHandler';
 import { EngineHost, FALLBACK_MESSAGE } from './engineHost';
 import type { EnginePort } from './engineHost';
 import type { EngineRequest, EngineResponse } from './engineProtocol';
-import { allScenarios, protoSide } from './rulesPort';
+import { TEST_SCENARIO, allScenarios, protoSide } from './rulesPort';
 
-const mapFile = encodeMapFile(findMap(allScenarios()[0]!.map));
+const mapFile = encodeMapFile(
+  findMap(allScenarios().find((item) => item.id === TEST_SCENARIO)!.map),
+);
 
 function setup(): GameSetup {
-  const scenario = allScenarios()[0]!;
+  const scenario = allScenarios().find((item) => item.id === TEST_SCENARIO)!;
   return {
     gameName: 'Worker test',
     scenarioId: scenario.id,
@@ -59,8 +61,7 @@ function hostWith(worker: FakeWorker) {
 describe('the engine worker', () => {
   it('starts a game, resolves a window and gives a side view', async () => {
     const { host, onFallback } = hostWith(new FakeWorker());
-    const onResolved = vi.fn();
-    const rules = host.rules(onResolved);
+    const rules = host.rules();
     const first = await rules.initial(setup());
     const next = await rules.resolve({
       window: 0,
@@ -74,9 +75,6 @@ describe('the engine worker', () => {
     // The host did not detach the state that the session holds.
     expect(first.state.length).toBeGreaterThan(0);
     expect(deserialize(next.state).calendar.dayIndex).toBe(7);
-    const [window, result] = onResolved.mock.calls[0]! as [number, { events: { type: string }[] }];
-    expect(window).toBe(0);
-    expect(result.events[0]!.type).toBe('window-started');
 
     const view = await host.view(next.state, Side.Allies);
     expect(view).toMatchObject({ week: 2, weeks: 4, windowDays: 7, over: false, cols: 20 });
@@ -94,13 +92,14 @@ describe('the engine worker', () => {
 
   it('writes the map file of a state with the hash that the state names', async () => {
     const { host } = hostWith(new FakeWorker());
-    const { state } = await host.rules(() => undefined).initial(setup());
+    const { state } = await host.rules().initial(setup());
     const map = decodeMap(await host.mapFile(state));
     expect(map.id).toEqual(deserialize(state).map.id);
   });
 
   it('describes the scenarios', async () => {
-    const [scenario] = await hostWith(new FakeWorker()).host.scenarios();
+    const scenarios = await hostWith(new FakeWorker()).host.scenarios();
+    const scenario = scenarios.find((item) => item.invented);
     expect(scenario!.seatLists.map((list) => list.length)).toEqual([2, 3, 10]);
     expect(scenario!.seatLists[1]![2]).toEqual({
       side: 'allies',
@@ -120,7 +119,7 @@ describe('the engine worker', () => {
     const { host, onFallback } = hostWith(worker);
     const [id, scenarios] = await Promise.all([host.registerMap(mapFile), host.scenarios()]);
     expect(id).toEqual(decodeMap(mapFile).id);
-    expect(scenarios).toHaveLength(1);
+    expect(scenarios.map((item) => item.id)).toContain(TEST_SCENARIO);
     expect(worker.terminate).toHaveBeenCalledOnce();
     expect(onFallback).toHaveBeenCalledExactlyOnceWith(FALLBACK_MESSAGE);
   });

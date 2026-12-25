@@ -314,3 +314,68 @@ M3 started with three Opus agents in parallel:
 - Track C, `src/render`, `src/proto`, `src/store`: keyboard hex cursor,
   label layout, replay animation, first-frame time, protocol additions, a
   hostile-input review of the protocol.
+
+## 2026-12-25 M3 built: movement and the mail loop
+
+Three Opus agents built M3 in parallel. The orchestrator checked the
+combined result.
+
+Track A, engine: unit model, seats and commands for 2 to 10 seats, transfer
+of formations, battle week order, movement in 4 pulses of 6 beats, march
+modes, terrain and hexside costs, contact, zones, stacking, hex control,
+spotting, path planner, replay events. Scenario `m3-frontier`: 30 test
+units on the real map, 8 weeks. Rules: `docs/rules/02-units.md`,
+`03-movement.md`. `RULES_VERSION` is 2. `ORDERS_VERSION` is 2. The golden
+fixture is new, because movement now changes the state.
+
+Track B, UI: order entry by pointer, touch and keyboard, reach display with
+arrival day, path preview with waypoints, postures, group orders, orders
+list with validation text, seal summary, mail for real orders, proxy,
+consent and reseat dialogs, turn replay with a text log, fog-of-war view,
+"pass the device" screen for hot-seat, end screen, loading and error
+screens.
+
+Track C, map view and protocol: keyboard hex cursor, formation plates and
+leader lines at far zoom, `fitHexes`, `moveUnits`, `flash`, `onReady`,
+smooth rivers, typed WebGL error. Protocol: end of game, log with
+unverified messages, injected signature verifier, real IndexedDB test in
+Chromium. A hostile-input review found 11 faults; the agent reports all 11
+fixed with tests in `src/proto/hostile.test.ts`. A fuzz test with 46,000
+inputs gives no untyped error and no hang.
+
+Checked by the orchestrator:
+
+- `npm run check`: exit 0. 60 test files, 551 tests passed, 1 skipped.
+- `npm run e2e`: 87 passed, 5 skipped (cases for one project only).
+  Includes the M3 exit test: three browser contexts, 3 seats, 3 turns by
+  real links, equal position codes after each turn.
+- Looked at the order entry screenshots at desktop and phone size. The
+  reach display, the next step and the confirm control are clear.
+
+Measured by the agents on this PC:
+
+- `resolveWindow`, 7 days, 2,992 moving units, full map: 445 ms.
+- `planPath` across the theatre: 1.9 ms. `reachableHexes`: 6.1 ms.
+- Zoom with the CPU slowed 6 times: longest frame 167 ms. It was 33 ms in
+  M2. The new label layout is the cause. This is a regression.
+- `setMap` to ready with the CPU slowed 6 times: 1.8 to 3.7 s. Not proven
+  faster than M2.
+
+Open after M3:
+
+- `src/proto/session.ts` `takeBatch`: a new player who opens a full log
+  reads a false "different game state" text. The order still counts.
+- Both sides see all hex control. The tint and the control flash can show
+  a hidden enemy move.
+- Arrival-day numbers cover place names on the map during a move.
+- The zoom regression under a slow CPU.
+- Draft orders are in localStorage. A save file does not carry them.
+- Proxy orders are public in the message.
+- Wadi and river share one map bit. The rules treat it as a river.
+- The eastern Nile mouth and a hexside near Port Said lack the watercourse
+  bit in `theatre.bin`.
+- Two byte codecs remain. The switch needs more engine exports.
+- Reserve reaction is not built. Units in contact stay locked until M4.
+- Not tested: Firefox, Safari, iOS, a screen reader, a physical phone.
+- The harness writes command output files to drive C:. Agents cannot
+  redirect it.

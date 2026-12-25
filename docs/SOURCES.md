@@ -121,7 +121,24 @@ roads and railways. It was not a full reading.
 The Wikipedia pages are secondary sources. M9 replaces them with published
 history where it can.
 
-## 3. Sources that CFNA did not use
+## 3. Movement rules
+
+The engine agent of M3 read these sources on 2026-12-25. `docs/rules/03-movement.md`
+states which number comes from which source. All other movement numbers are
+initial values for tuning in M9.
+
+| Source | Address | Supplies |
+| --- | --- | --- |
+| U.S. War Department, FM 101-10 (June 1941), paragraph 38 | https://ibiblio.org/hyperwar/USA/ref/FM/PDFs/FM101-10.pdf | March rates of foot troops, trucks and armoured cars; time to climb |
+| U.S. War Department, TM-E 30-451 (1945), chapter 6 section 6 | https://lonesentry.com/manuals/tme30/ch6sec6.html | Daily distance of motorised and armoured divisions |
+| U.S. War Department, TM-E 30-451 (1945), chapter 4 | https://ibiblio.org/hyperwar/Germany/HB/HB-4.html | Width of a division defence sector; basis of the stacking limit |
+| A. Toppe and others, Desert Warfare: German Experiences in World War II | https://www.ibiblio.org/hyperwar/USA/CSI/CSI-Desert/toppe.asp.html | Movement in dunes, escarpment crossings, salt marsh, visibility |
+| I. S. O. Playfair, The Mediterranean and Middle East, volume I, chapter XV | https://ibiblio.org/hyperwar/UN/UK/UK-Med-I/UK-Med-I-15.html | Distance of desert patrols, used as a plausibility check |
+
+U.S. government works are in the public domain. CFNA takes facts from these
+texts and copies no text.
+
+## 4. Sources that CFNA did not use
 
 - HYDE 3.3 (CC BY 4.0): the download server asks for a browser check.
 - GSDS30, a 30 m map of sand dunes, https://zenodo.org/records/10441041

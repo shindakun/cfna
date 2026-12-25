@@ -37,6 +37,11 @@ export class MessagePool {
     return [...this.byId.values()];
   }
 
+  /** Messages of one kind from one sender in one window. */
+  from<K extends SignedKind>(kind: K, window: number, sender: number): Entry<K>[] {
+    return this.of(kind, window).filter((entry) => entry.message.sender === sender);
+  }
+
   /** Messages of one kind, in order of arrival inside each window. */
   of<K extends SignedKind>(kind: K, window?: number): Entry<K>[] {
     const windows = this.index.get(kind);

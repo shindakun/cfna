@@ -251,6 +251,32 @@ void main() {
   outColour = vec4(colour * alpha, alpha);
 }`;
 
+export function createTerrainMaterial(shared: SharedUniforms): ShaderMaterial {
+  const colours = Array.from({ length: TERRAIN_COUNT }, (_, id) => {
+    const [r, g, b] = rgb(TERRAIN_COLOURS[id as Terrain]);
+    return [r, g, b];
+  }).flat();
+  return createLayerMaterial(
+    shared,
+    {
+      uBounds: { value: new Vector4() },
+      uGrid: { value: new Vector2() },
+      uTerrain: { value: colours },
+      uSeaShallow: { value: rgb(SEA_SHALLOW) },
+      uSeaDeep: { value: rgb(SEA_DEEP) },
+      uInk: { value: rgb(INK) },
+      uOverlay: { value: 0 },
+      uHasHighlight: { value: false },
+      uHexes: { value: null },
+      uFields: { value: null },
+      uNoise: { value: null },
+      uPatterns: { value: null },
+    },
+    VERTEX,
+    FRAGMENT,
+  );
+}
+
 export class TerrainLayer {
   readonly mesh: Mesh<BufferGeometry, ShaderMaterial>;
   private readonly hexes: Uint8Array;
@@ -298,29 +324,14 @@ export class TerrainLayer {
     geometry.setAttribute('position', new BufferAttribute(positions, 3));
     geometry.setIndex([0, 1, 2, 0, 2, 3]);
 
-    const colours = Array.from({ length: TERRAIN_COUNT }, (_, id) => {
-      const [r, g, b] = rgb(TERRAIN_COLOURS[id as Terrain]);
-      return [r, g, b];
-    }).flat();
-    const material = createLayerMaterial(
-      shared,
-      {
-        uBounds: { value: new Vector4(minX, minY, maxX, maxY) },
-        uGrid: { value: new Vector2(cols, rows) },
-        uTerrain: { value: colours },
-        uSeaShallow: { value: rgb(SEA_SHALLOW) },
-        uSeaDeep: { value: rgb(SEA_DEEP) },
-        uInk: { value: rgb(INK) },
-        uOverlay: { value: 0 },
-        uHasHighlight: { value: false },
-        uHexes: { value: this.hexTexture },
-        uFields: { value: this.fieldTexture },
-        uNoise: { value: this.noiseTexture },
-        uPatterns: { value: this.patterns },
-      },
-      VERTEX,
-      FRAGMENT,
-    );
+    const material = createTerrainMaterial(shared);
+    const { uniforms } = material;
+    (uniforms.uBounds!.value as Vector4).set(minX, minY, maxX, maxY);
+    (uniforms.uGrid!.value as Vector2).set(cols, rows);
+    uniforms.uHexes!.value = this.hexTexture;
+    uniforms.uFields!.value = this.fieldTexture;
+    uniforms.uNoise!.value = this.noiseTexture;
+    uniforms.uPatterns!.value = this.patterns;
     this.mesh = createLayerMesh(geometry, material, LayerOrder.Terrain);
   }
 

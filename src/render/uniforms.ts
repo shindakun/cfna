@@ -17,10 +17,17 @@ export interface SharedUniforms {
   readonly uDpr: IUniform<number>;
   /** Canvas size in device pixels. */
   readonly uScreen: IUniform<Vector2>;
+  /** 1 at the start of a move of counters, 0 at its end. */
+  readonly uMove: IUniform<number>;
 }
 
 export function createSharedUniforms(): SharedUniforms {
-  return { uPx: { value: 1 }, uDpr: { value: 1 }, uScreen: { value: new Vector2(1, 1) } };
+  return {
+    uPx: { value: 1 },
+    uDpr: { value: 1 },
+    uScreen: { value: new Vector2(1, 1) },
+    uMove: { value: 0 },
+  };
 }
 
 /**
@@ -66,7 +73,11 @@ export const LayerOrder = {
   Lines: 1,
   Symbols: 2,
   Paths: 3,
-  Units: 4,
-  Rings: 5,
-  Labels: 6,
+  Leaders: 4,
+  Units: 5,
+  Captions: 6,
+  Rings: 7,
+  Labels: 8,
+  Flashes: 9,
+  Cursor: 10,
 } as const;

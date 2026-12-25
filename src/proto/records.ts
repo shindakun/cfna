@@ -40,9 +40,19 @@ export interface Snapshot {
   /** Local time in milliseconds when this client opened the window. */
   readonly openedAt: number;
   readonly history: readonly HistoryEntry[];
+  /** The game ended with this state. */
+  readonly over?: boolean;
+  /**
+   * One digest of 16 bytes for each message of a closed window whose signature this client checked.
+   * A restore checks the signature of each other message.
+   */
+  readonly verified?: Uint8Array;
 }
 
 const VERSION = 1;
+/** Version 2 adds `over` and `verified`. */
+const SNAPSHOT_VERSION = 2;
+export const DIGEST_BYTES = 16;
 
 function readVersion(reader: ByteReader): void {
   if (reader.u8() !== VERSION) throw new ProtoError('wrong-wire-version');
@@ -89,7 +99,7 @@ export function decodeSecrets(bytes: Uint8Array): Secrets {
 
 export function encodeSnapshot(snapshot: Snapshot): Uint8Array {
   const writer = new ByteWriter()
-    .u8(VERSION)
+    .u8(SNAPSHOT_VERSION)
     .fixed(snapshot.gameId, GAME_ID_BYTES)
     .varint(snapshot.window)
     .text(String(snapshot.openedAt))
@@ -105,12 +115,16 @@ export function encodeSnapshot(snapshot: Snapshot): Uint8Array {
       .varint(entry.counted.length);
     for (const item of entry.counted) writer.text(item);
   }
-  return writer.finish();
+  return writer
+    .u8(snapshot.over === true ? 1 : 0)
+    .blob(snapshot.verified ?? new Uint8Array(0))
+    .finish();
 }
 
 export function decodeSnapshot(bytes: Uint8Array): Snapshot {
   const reader = new ByteReader(bytes);
-  readVersion(reader);
+  const version = reader.u8();
+  if (version !== 1 && version !== SNAPSHOT_VERSION) throw new ProtoError('wrong-wire-version');
   const gameId = reader.fixed(GAME_ID_BYTES);
   const window = reader.varint();
   const openedAt = Number(reader.text(32));
@@ -129,6 +143,11 @@ export function decodeSnapshot(bytes: Uint8Array): Snapshot {
     for (let items = reader.varint(); items > 0; items--) counted.push(reader.text(80));
     history.push({ ...entry, counted });
   }
+  const flags = version === 1 ? 0 : reader.u8();
+  const verified = version === 1 ? new Uint8Array(0) : reader.blob();
+  if (flags > 1 || verified.length % DIGEST_BYTES !== 0) {
+    throw new ProtoError('malformed', 'snapshot');
+  }
   reader.end();
-  return { gameId, window, state, engineHash, openedAt, history };
+  return { gameId, window, state, engineHash, openedAt, history, over: flags === 1, verified };
 }

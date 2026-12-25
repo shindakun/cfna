@@ -1,25 +1,55 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { HexRef, MapSource, MapView } from '../../render/api';
+import { hexIndex, indexToOffset } from '../../engine/hex';
+import type {
+  HexRef,
+  MapSource,
+  MapView,
+  PathOverlay,
+  PickResult,
+  UnitSprite,
+  ViewState,
+} from '../../render/api';
+import { hexAtPoint } from '../hexPoint';
 import { errorText, useServices } from '../hooks';
 import type { GameModel } from '../model';
+import { Button } from '../parts';
 import type { GameHandle } from '../services';
 
 /** What the player selected on the map or in a list. */
 export interface Selection {
   readonly hex: HexRef | null;
   /** Units in the hex, top of the stack first. */
+  readonly inHex: readonly number[];
+  /** The units that take the next order. The first one shows in the panel. */
   readonly units: readonly number[];
-  readonly unit: number | null;
-  /** The map moves to the hex when the selection comes from a list or from the keyboard. */
+  /** The map moves to the hex when the selection comes from a list. */
   readonly focus: boolean;
 }
 
-export const NOTHING: Selection = { hex: null, units: [], unit: null, focus: false };
+export const NOTHING: Selection = { hex: null, inHex: [], units: [], focus: false };
+
+export const SHORTCUTS = {
+  u: 'unit',
+  o: 'orders',
+  f: 'formation',
+  m: 'mail',
+  g: 'move',
+  p: 'posture',
+  n: 'idle',
+  a: 'all',
+  Backspace: 'undo',
+  Escape: 'cancel',
+} as const;
+export type Shortcut = (typeof SHORTCUTS)[keyof typeof SHORTCUTS];
 
 /** The first look shows a hex at this width or more, so that the counters are easy to read. */
-const FIRST_HEX_PX = 46;
+export const FIRST_HEX_PX = 46;
 /** Height of a row in units of the hex width. */
 const ROW_HEIGHT = Math.sqrt(3) / 2;
+/** Day numbers need this hex width. */
+const LABEL_HEX_PX = 24;
+/** A finger this near to the end of the path takes the path, not the map. CSS pixels. */
+const GRAB_PX = 30;
 
 /** How much of the map each panel covers, in CSS pixels. */
 function covered(canvas: HTMLCanvasElement) {
@@ -40,48 +70,132 @@ function covered(canvas: HTMLCanvasElement) {
   };
 }
 
+interface Flight {
+  readonly hex: HexRef;
+  readonly target: ViewState;
+  readonly until: number;
+}
+
+/** A flight takes 320 ms in the map view. This is longer, in milliseconds. */
+const FLIGHT_MS = 500;
+const flights = new WeakMap<MapView, Flight>();
+
+/**
+ * Ends the flight to a hex that is not on the screen yet. The map view starts a key press in the
+ * middle of the screen when the cursor is off the screen, and a fast player then gets a wrong hex.
+ */
+function endFlight(view: MapView): void {
+  const flight = flights.get(view);
+  flights.delete(view);
+  if (!flight || performance.now() > flight.until || view.hexToScreen(flight.hex)) return;
+  view.setView(flight.target, false);
+}
+
 /** Puts a hex in the middle of the part of the map that no panel covers. */
-function showHex(view: MapView, canvas: HTMLCanvasElement, hex: HexRef, first: boolean): void {
+export function showHex(
+  view: MapView,
+  canvas: HTMLCanvasElement,
+  hex: HexRef,
+  first: boolean,
+): void {
   const now = view.getView();
   const pixelsPerHex = first ? Math.max(now.pixelsPerHex, FIRST_HEX_PX) : now.pixelsPerHex;
   const cover = covered(canvas);
-  view.setView(
-    {
-      centerCol: hex.col + (cover.right - cover.left) / 2 / pixelsPerHex,
-      centerRow: hex.row + (cover.bottom - cover.top) / 2 / (pixelsPerHex * ROW_HEIGHT),
-      pixelsPerHex,
-    },
-    // The map view reads the setting of the device. This is the setting of the app.
-    !first && document.documentElement.dataset['motion'] !== 'reduced',
-  );
+  const target: ViewState = {
+    centerCol: hex.col + (cover.right - cover.left) / 2 / pixelsPerHex,
+    centerRow: hex.row + (cover.bottom - cover.top) / 2 / (pixelsPerHex * ROW_HEIGHT),
+    pixelsPerHex,
+  };
+  // The map view reads the setting of the device. This is the setting of the app.
+  const animate = !first && document.documentElement.dataset['motion'] !== 'reduced';
+  if (animate) flights.set(view, { hex, target, until: performance.now() + FLIGHT_MS });
+  view.setView(target, animate);
+}
+
+/** Shows a hex only when a panel covers it, or when it is off the screen. */
+export function revealHex(view: MapView, canvas: HTMLCanvasElement, hex: HexRef): void {
+  const point = view.hexToScreen(hex);
+  const cover = covered(canvas);
+  const margin = 24;
+  const isClear =
+    point !== null &&
+    point.x > cover.left + margin &&
+    point.x < canvas.clientWidth - cover.right - margin &&
+    point.y > cover.top + margin &&
+    point.y < canvas.clientHeight - cover.bottom - margin;
+  if (!isClear) showHex(view, canvas, hex, false);
+}
+
+export interface MapHandle {
+  readonly view: MapView;
+  readonly canvas: HTMLCanvasElement;
 }
 
 /** The map canvas. The app layer loads the map view and the map file. */
 export function MapPane(props: {
   game: GameHandle;
   model: GameModel;
+  /** Null while the replay moves the counters itself. */
+  sprites: readonly UnitSprite[] | null;
   selection: Selection;
-  onSelect: (hex: HexRef, units: readonly number[], focus: boolean) => void;
-  onNextUnit: () => void;
-  onShortcut: (key: 'unit' | 'formation' | 'mail') => void;
+  paths: readonly PathOverlay[];
+  /** Hexes in reach, with the day of arrival. */
+  reach: ReadonlyMap<number, number> | null;
+  control: Uint8Array | null;
+  /** The player draws a move. A finger can drag the path from this hex. */
+  pathEnd: HexRef | null;
+  onPick: (pick: PickResult) => void;
+  onContext: (pick: PickResult) => void;
+  /** The hex under the pointer or the cursor while the player draws a move. */
+  onAim: (hex: HexRef | null) => void;
+  /** A finger drew the path to this hex. */
+  onDraw: (hex: HexRef) => void;
+  onShortcut: (key: Shortcut) => void;
   onSource: (source: MapSource) => void;
+  onHandle: (handle: MapHandle | null) => void;
+  /** Says the hex under the keyboard cursor. */
+  cursorText: (hex: HexRef) => string;
 }) {
-  const { game, model, selection } = props;
+  const { game, model, selection, sprites, paths, reach, control } = props;
   const { map } = useServices();
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [view, setView] = useState<MapView | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const labels = useRef<HTMLCanvasElement>(null);
+  const [handle, setHandle] = useState<MapHandle | null>(null);
+  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [spoken, setSpoken] = useState('');
+  const occupied = useRef<ReadonlySet<number>>(new Set());
   const latest = useRef(props);
   latest.current = props;
+  const grid = model.view!;
 
   useEffect(() => {
     let mounted: MapView | null = null;
     let closed = false;
+    setState('loading');
     const start = async (): Promise<void> => {
       const source = await game.mapSource();
-      const next = await map.mount(canvas.current!, {
-        onPick: ({ hex, units }) => {
-          latest.current.onSelect(hex, units, false);
+      const element = canvas.current!;
+      const next = await map.mount(element, {
+        onPick: (pick) => {
+          latest.current.onPick(pick);
+        },
+        onContext: (pick) => {
+          latest.current.onContext(pick);
+        },
+        onHover: (pick) => {
+          latest.current.onAim(pick?.hex ?? null);
+        },
+        onCursor: (hex) => {
+          setSpoken(latest.current.cursorText(hex));
+          latest.current.onAim(hex);
+        },
+        onReady: () => {
+          if (!closed) setState('ready');
+        },
+        onViewChange: () => {
+          drawLabels.current();
         },
       });
       if (closed) {
@@ -91,81 +205,224 @@ export function MapPane(props: {
       mounted = next;
       next.setMap(source);
       latest.current.onSource(source);
-      setView(next);
+      const made = { view: next, canvas: element };
+      setHandle(made);
+      latest.current.onHandle(made);
     };
     start().catch((caught: unknown) => {
+      if (closed) return;
       setError(errorText(caught));
+      setState('failed');
     });
     return () => {
       closed = true;
       mounted?.dispose();
+      setHandle(null);
+      latest.current.onHandle(null);
     };
-  }, [game, map]);
+  }, [game, map, attempt]);
 
-  // The counters follow the position and the seat that the player looks through.
+  const view = handle?.view ?? null;
   useEffect(() => {
-    view?.setUnits(game.sprites());
-  }, [view, game, model.position, model.activeSeat]);
-
+    if (sprites) {
+      view?.setUnits(sprites);
+      occupied.current = new Set(sprites.map((sprite) => hexIndex(grid, sprite.hex)));
+    }
+  }, [view, sprites]);
   useEffect(() => {
-    if (!view) return;
-    view.setSelection(selection.unit === null ? [] : [selection.unit], selection.hex);
-    if (selection.focus && selection.hex) showHex(view, canvas.current!, selection.hex, false);
+    view?.setPaths(paths);
+  }, [view, paths]);
+  useEffect(() => {
+    view?.setOverlay(control ? 'control' : 'none', control ?? undefined);
+  }, [view, control]);
+  useEffect(() => {
+    view?.setSelection(selection.units, selection.hex);
+    if (view && selection.focus && selection.hex) {
+      showHex(view, canvas.current!, selection.hex, false);
+    }
   }, [view, selection]);
 
-  // The first look goes to the headquarters of the player.
+  // The first look goes to the headquarters of the seat.
   useEffect(() => {
     const own = game.sprites().filter((sprite) => sprite.relation === 'own-seat');
     const first = own.find((sprite) => sprite.kind === 'headquarters') ?? own[0];
     if (view && first) showHex(view, canvas.current!, first.hex, true);
   }, [view, game, model.activeSeat]);
 
-  const onKeyDown = (event: KeyboardEvent): void => {
-    if (!view || event.ctrlKey || event.metaKey || event.altKey) return;
-    const step = {
-      ArrowLeft: [-1, 0],
-      ArrowRight: [1, 0],
-      ArrowUp: [0, -1],
-      ArrowDown: [0, 1],
-    }[event.key];
-    const shortcut = ({ u: 'unit', f: 'formation', m: 'mail' } as const)[event.key.toLowerCase()];
-    if (step) {
-      const { centerCol, centerRow } = view.getView();
-      const from = selection.hex ?? { col: Math.round(centerCol), row: Math.round(centerRow) };
-      const limit = model.view!;
-      const hex = {
-        col: Math.min(Math.max(from.col + step[0]!, 0), limit.cols - 1),
-        row: Math.min(Math.max(from.row + step[1]!, 0), limit.rows - 1),
-      };
-      const units = game
-        .sprites()
-        .filter((sprite) => sprite.hex.col === hex.col && sprite.hex.row === hex.row)
-        .map((sprite) => sprite.id);
-      props.onSelect(hex, units, true);
-    } else if (event.key === 'Enter') props.onNextUnit();
-    else if (shortcut) props.onShortcut(shortcut);
-    else return;
-    // The map view also has arrow keys. It pans with them. Here they move the selected hex.
-    event.stopImmediatePropagation();
-    event.preventDefault();
-  };
+  // The light area shows where the units can go. The numbers show the day of arrival.
+  const drawLabels = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    view?.setHighlight(reach ? [...reach.keys()].map((index) => indexToOffset(grid, index)) : []);
+    drawLabels.current = () => {
+      if (view && labels.current) drawDays(labels.current, view, grid, reach, occupied.current);
+    };
+    drawLabels.current();
+  }, [view, reach, grid.cols, grid.rows]);
+
+  const drag = useDrawnPath(props, handle);
 
   return (
-    <>
+    <div
+      class="map-frame"
+      onPointerDownCapture={drag.down}
+      onPointerMoveCapture={drag.move}
+      onPointerUpCapture={drag.up}
+      onPointerCancelCapture={drag.cancel}
+      onTouchStartCapture={drag.hold}
+      onKeyDownCapture={(event) => {
+        if (view && (event.key.startsWith('Arrow') || event.key === 'Enter')) endFlight(view);
+      }}
+    >
       <canvas
+        // A canvas that lost its drawing context cannot get a new one.
+        key={attempt}
         ref={canvas}
         class="map"
         tabIndex={0}
         role="application"
-        aria-label="Map. The arrow keys move the selected hex. Plus and minus zoom."
-        data-ready={view ? 'yes' : 'no'}
-        onKeyDown={onKeyDown}
+        aria-label="Map. The arrow keys move the cursor. Enter selects the hex. Plus and minus zoom."
+        aria-describedby="map-cursor"
+        data-ready={state === 'ready' ? 'yes' : 'no'}
+        onKeyDown={(event) => {
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+          const shortcut = (SHORTCUTS as Partial<Record<string, Shortcut>>)[key];
+          if (!shortcut) return;
+          event.preventDefault();
+          props.onShortcut(shortcut);
+        }}
       />
-      {error && (
-        <p class="map-error message message--bad" role="alert">
-          The map did not start. {error} The panels still work.
+      <canvas ref={labels} class="map-labels" aria-hidden="true" />
+      <p id="map-cursor" class="sr-only" role="status">
+        {spoken}
+      </p>
+      {state === 'loading' && (
+        <p class="map-wait" role="status">
+          <span class="spinner" aria-hidden="true" />
+          The map loads.
         </p>
       )}
-    </>
+      {state === 'failed' && (
+        <div class="map-error message message--bad" role="alert">
+          <div class="stack">
+            <strong>The map did not start.</strong>
+            <span>{error} The panels still work, and the game is safe on this device.</span>
+            <div class="actions">
+              <Button
+                onClick={() => {
+                  setAttempt(attempt + 1);
+                }}
+              >
+                Try again
+              </Button>
+              <a class="button button--plain" href="#/">
+                Go to your games
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
+}
+
+/** Writes the day of arrival on each hex in reach. The canvas has the size of the map. */
+function drawDays(
+  canvas: HTMLCanvasElement,
+  view: MapView,
+  grid: { readonly cols: number; readonly rows: number },
+  reach: ReadonlyMap<number, number> | null,
+  /** A counter fills its hex, so these hexes get no number. */
+  occupied: ReadonlySet<number>,
+): void {
+  const { clientWidth: width, clientHeight: height } = canvas;
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  const ratio = devicePixelRatio;
+  if (canvas.width !== Math.round(width * ratio)) canvas.width = Math.round(width * ratio);
+  if (canvas.height !== Math.round(height * ratio)) canvas.height = Math.round(height * ratio);
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width, height);
+  const { pixelsPerHex } = view.getView();
+  if (reach === null || pixelsPerHex < LABEL_HEX_PX) return;
+  const size = Math.min(16, Math.max(11, pixelsPerHex * 0.3));
+  context.font = `700 ${size}px system-ui, sans-serif`;
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.lineWidth = 3;
+  context.lineJoin = 'round';
+  // The map has light colours in both themes.
+  context.strokeStyle = 'rgb(255 255 255 / 0.85)';
+  context.fillStyle = '#17212a';
+  for (const [index, day] of reach) {
+    const point = view.hexToScreen(indexToOffset(grid, index));
+    if (point === null || occupied.has(index)) continue;
+    // The number stands below the counter of the hex.
+    const y = point.y + pixelsPerHex * 0.36;
+    context.strokeText(String(day), point.x, y);
+    context.fillText(String(day), point.x, y);
+  }
+}
+
+/** A finger, or a mouse, takes the end of the path and draws it over the map. */
+function useDrawnPath(
+  props: {
+    pathEnd: HexRef | null;
+    model: GameModel;
+    onAim: (hex: HexRef | null) => void;
+    onDraw: (hex: HexRef) => void;
+  },
+  handle: MapHandle | null,
+) {
+  const pointer = useRef<number | null>(null);
+  const last = useRef<HexRef | null>(null);
+  const at = (event: PointerEvent): HexRef | null => {
+    const box = handle!.canvas.getBoundingClientRect();
+    const grid = props.model.view!;
+    return hexAtPoint(handle!.view, grid, event.clientX - box.left, event.clientY - box.top);
+  };
+  return {
+    down: (event: PointerEvent & { currentTarget: HTMLElement }) => {
+      if (!handle || !props.pathEnd || event.button !== 0 || event.target !== handle.canvas) return;
+      if (pointer.current !== null) {
+        // A second finger is a pinch. The map view gets it, and the path stays as it was.
+        pointer.current = null;
+        props.onAim(null);
+        return;
+      }
+      const end = handle.view.hexToScreen(props.pathEnd);
+      const box = handle.canvas.getBoundingClientRect();
+      if (!end) return;
+      const away = Math.hypot(event.clientX - box.left - end.x, event.clientY - box.top - end.y);
+      if (away > Math.max(GRAB_PX, handle.view.getView().pixelsPerHex / 2)) return;
+      event.stopPropagation();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      pointer.current = event.pointerId;
+      last.current = null;
+    },
+    move: (event: PointerEvent) => {
+      if (pointer.current !== event.pointerId) return;
+      event.stopPropagation();
+      const hex = at(event);
+      if (!hex || (hex.col === last.current?.col && hex.row === last.current.row)) return;
+      last.current = hex;
+      props.onAim(hex);
+    },
+    up: (event: PointerEvent) => {
+      if (pointer.current !== event.pointerId) return;
+      event.stopPropagation();
+      pointer.current = null;
+      const hex = at(event);
+      if (hex) props.onDraw(hex);
+    },
+    /** Without this, a fast drag starts a fling, and the browser drops the next tap. */
+    hold: (event: TouchEvent) => {
+      if (pointer.current !== null) event.preventDefault();
+    },
+    cancel: (event: PointerEvent) => {
+      if (pointer.current !== event.pointerId) return;
+      pointer.current = null;
+      props.onAim(null);
+    },
+  };
 }

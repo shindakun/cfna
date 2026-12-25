@@ -39,6 +39,12 @@ export const HOST = 15;
 /** Highest window number. A 140-turn campaign with 3 windows in each turn uses 420. */
 export const MAX_WINDOW = 4095;
 export const MAX_TEXT_BYTES = 64;
+/** Limits on what one message can hold. A player can sign any bytes. */
+export const MAX_ORDERS_BYTES = 1024 * 1024;
+export const MAX_OPTIONS_BYTES = 4096;
+export const MAX_WAIT_HOURS = 8760;
+/** A campaign of 420 windows with 10 seats has 8,400 turn messages. */
+export const MAX_BUNDLE_MESSAGES = 20_000;
 
 export interface SeatSpec {
   readonly side: Side;
@@ -148,7 +154,8 @@ function writeEntry(writer: ByteWriter, entry: RosterEntry): void {
 
 function readName(reader: ByteReader): string {
   const name = reader.text(MAX_TEXT_BYTES);
-  if (name.trim() === '') throw new ProtoError('malformed', 'empty name');
+  // A name with invisible characters only looks empty.
+  if (!/[\p{L}\p{N}\p{P}\p{S}]/u.test(name)) throw new ProtoError('malformed', 'empty name');
   return name;
 }
 
@@ -201,10 +208,13 @@ function readInvite(reader: ByteReader): Extract<Body, { kind: 'INVITE' }> {
   const gameName = reader.text(MAX_TEXT_BYTES);
   const scenarioId = reader.text(MAX_TEXT_BYTES);
   const proxyWaitHours = reader.varint();
+  if (proxyWaitHours > MAX_WAIT_HOURS) throw new ProtoError('malformed', 'waiting time');
   const flags = reader.u8();
   if (flags > 1) throw new ProtoError('malformed', 'invite flags');
-  const engineOptions = reader.blob();
-  const seats = Array.from({ length: reader.u8() }, (): SeatSpec => {
+  const engineOptions = reader.blob(MAX_OPTIONS_BYTES);
+  const seatCount = reader.u8();
+  if (seatCount > MAX_SEATS) throw new ProtoError('malformed', 'seat count');
+  const seats = Array.from({ length: seatCount }, (): SeatSpec => {
     const bits = reader.u8();
     if (bits > 3) throw new ProtoError('malformed', 'seat flags');
     return {
@@ -315,7 +325,7 @@ function readBody(kind: SignedKind, reader: ByteReader): Body {
         stateHash,
         proxiedMask,
         salt: reader.fixed(SALT_BYTES),
-        orders: reader.blob(),
+        orders: reader.blob(MAX_ORDERS_BYTES),
       };
     }
     case 'PROXY': {
@@ -324,7 +334,7 @@ function readBody(kind: SignedKind, reader: ByteReader): Body {
       if (mode === undefined) throw new ProtoError('malformed', 'proxy mode');
       const written = mode === 'orders';
       const salt = written ? reader.fixed(SALT_BYTES) : new Uint8Array(SALT_BYTES);
-      const orders = written ? reader.blob() : new Uint8Array(0);
+      const orders = written ? reader.blob(MAX_ORDERS_BYTES) : new Uint8Array(0);
       return { kind, stateHash, target, mode, salt, orders };
     }
     case 'CONSENT':
@@ -393,9 +403,18 @@ export function decodeBundle(bytes: Uint8Array): Bundle {
   if (readKind(reader) !== 'BUNDLE') throw new ProtoError('malformed', 'not a bundle');
   const gameId = reader.fixed(GAME_ID_BYTES);
   const count = reader.varint();
+  if (count > MAX_BUNDLE_MESSAGES) throw new ProtoError('too-large');
   if (count > reader.remaining) throw new ProtoError('truncated');
   const messages = Array.from({ length: count }, () => reader.blob());
   reader.end();
+  // The bundle has no signature. A header with the id of a different game must not file an invite
+  // under that id.
+  for (const bytes of messages) {
+    const isMessage = bytes[0] === WIRE_VERSION && bytes.length >= 2 + GAME_ID_BYTES;
+    if (isMessage && !equalBytes(bytes.subarray(2, 2 + GAME_ID_BYTES), gameId)) {
+      throw new ProtoError('wrong-game');
+    }
+  }
   return { gameId, messages };
 }
 

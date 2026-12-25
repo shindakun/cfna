@@ -46,6 +46,16 @@ function done(transaction: IDBTransaction): Promise<void> {
   });
 }
 
+/** A newer build of the game made the database, so this build cannot read it. */
+export class StoreVersionError extends Error {
+  constructor(cause?: unknown) {
+    super('A newer version of the game made the data on this device. Reload the page to get it.', {
+      cause,
+    });
+    this.name = 'StoreVersionError';
+  }
+}
+
 /** Keeps games in IndexedDB. Each `save` is one transaction. */
 export class IndexedDbStore implements GameStore {
   private readonly db: IDBDatabase;
@@ -63,16 +73,25 @@ export class IndexedDbStore implements GameStore {
   static async open(ports: Partial<IndexedDbPorts> = {}): Promise<IndexedDbStore> {
     const factory = ports.factory ?? globalThis.indexedDB;
     const request = factory.open(ports.name ?? DATABASE, VERSION);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = ({ oldVersion }) => {
       const db = request.result;
-      db.createObjectStore(GAMES, { keyPath: 'gameId' });
-      db.createObjectStore(MESSAGES, { keyPath: ['gameId', 'id'] });
-      db.createObjectStore(SNAPSHOTS, { keyPath: ['gameId', 'window'] });
+      // Add a step for each new version. A step never changes the steps before it.
+      if (oldVersion < 1) {
+        db.createObjectStore(GAMES, { keyPath: 'gameId' });
+        db.createObjectStore(MESSAGES, { keyPath: ['gameId', 'id'] });
+        db.createObjectStore(SNAPSHOTS, { keyPath: ['gameId', 'window'] });
+      }
     };
-    return new IndexedDbStore(
-      await resultOf<IDBDatabase>(request),
-      ports.keyRange ?? globalThis.IDBKeyRange,
-    );
+    let db: IDBDatabase;
+    try {
+      db = await resultOf<IDBDatabase>(request);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'VersionError') {
+        throw new StoreVersionError(error);
+      }
+      throw error;
+    }
+    return new IndexedDbStore(db, ports.keyRange ?? globalThis.IDBKeyRange);
   }
 
   async save(change: GameChange): Promise<void> {

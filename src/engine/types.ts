@@ -58,6 +58,14 @@ export const Posture = {
 } as const;
 export type Posture = (typeof Posture)[keyof typeof Posture];
 
+/** How a unit moves. docs/rules/03-movement.md section 2 has the rates. */
+export const MarchMode = { Tactical: 1, March: 2, Forced: 3 } as const;
+export type MarchMode = (typeof MarchMode)[keyof typeof MarchMode];
+
+/** How a unit crosses the ground. docs/rules/02-units.md section 1.1. */
+export const Mobility = { Foot: 1, Motorised: 2, ArmouredCar: 3, Tracked: 4 } as const;
+export type Mobility = (typeof Mobility)[keyof typeof Mobility];
+
 /** Staff functions that a command can hold. Design section 8.4. */
 export const CommandFunction = { Supply: 1, Air: 2, Sea: 3 } as const;
 export type CommandFunction = (typeof CommandFunction)[keyof typeof CommandFunction];
@@ -134,6 +142,27 @@ export interface Unit {
   posture: Posture;
 }
 
+/** The condition of a unit. docs/rules/02-units.md section 1. */
+export interface UnitCondition {
+  mobility: Mobility;
+  /** Percent of full strength, 0 to 100. */
+  strength: number;
+  /** 0 to 100. M4 uses it. */
+  cohesion: number;
+  /** 0 to 100. A forced march adds to it. M4 gives it effects. */
+  fatigue: number;
+}
+
+/** What one side knows about one enemy unit. docs/rules/03-movement.md section 9. */
+export interface Sighting {
+  /** The last known hex index. */
+  hex: number;
+  /** Day index of the last sighting. */
+  day: number;
+  /** True when a unit was adjacent to it at any time. */
+  identified: boolean;
+}
+
 export interface GameState {
   rulesVersion: number;
   scenarioId: string;
@@ -150,4 +179,14 @@ export interface GameState {
   control: Uint8Array;
   /** Orders that stay in force, in canonical order. Design section 8.3. */
   standing: Order[];
+  /** A unit with no record has the default condition (units.ts). */
+  conditions: Map<UnitId, UnitCondition>;
+  /** Saved minutes of march, above 0. Only units with a standing move have an entry. */
+  marchMinutes: Map<UnitId, number>;
+  /** Known units, by unit id. The side that knows a unit is the enemy of its side. */
+  sightings: Map<UnitId, Sighting>;
+}
+
+export function enemyOf(side: Side): Side {
+  return side === Side.Axis ? Side.Allies : Side.Axis;
 }

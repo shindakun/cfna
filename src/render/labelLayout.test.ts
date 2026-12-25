@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LABEL_STEPS, type LabelItem, placeLabels } from './labelLayout';
+import { LABEL_STEPS, type LabelItem, avoidCounters, placeLabels } from './labelLayout';
 
 const item = (x: number, rank: number, extra: Partial<LabelItem> = {}): LabelItem => ({
   x,
@@ -44,5 +44,38 @@ describe('placeLabels', () => {
   it('takes the side with the lowest price', () => {
     const [place] = placeLabels([item(0, 1)], (_, box) => (box.minX < -10 ? 0 : 1));
     expect(place!.offsetX).toBeLessThan(0);
+  });
+});
+
+describe('avoidCounters', () => {
+  const name = {
+    x: 0,
+    y: 0,
+    width: 40,
+    height: 10,
+    isKey: false,
+    options: [
+      { x: 30, y: 0 },
+      { x: -30, y: 0 },
+      { x: 0, y: 20 },
+    ],
+    last: -1,
+  };
+  const at = (x: number, y: number) => ({ minX: x - 12, maxX: x + 12, minY: y - 12, maxY: y + 12 });
+
+  it('takes the first free position, and keeps the last one', () => {
+    expect(avoidCounters([name], [], 10)).toEqual([0]);
+    expect(avoidCounters([name], [at(30, 0)], 10)).toEqual([1]);
+    expect(avoidCounters([{ ...name, last: 2 }], [], 10)).toEqual([2]);
+  });
+
+  it('hides a minor name with no free position and always shows a key name', () => {
+    const all = [at(30, 0), at(-30, 0), at(0, 20)];
+    expect(avoidCounters([name], all, 10)).toEqual([-1]);
+    expect(avoidCounters([{ ...name, isKey: true }], all, 10)[0]).toBeGreaterThanOrEqual(0);
+  });
+
+  it('gives the space to the first name', () => {
+    expect(avoidCounters([name, name, name, name], [], 10)).toEqual([0, 1, 2, -1]);
   });
 });

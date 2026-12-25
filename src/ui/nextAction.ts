@@ -7,6 +7,11 @@ export type NextAction =
   | { readonly kind: 'post'; readonly label: string; readonly text: string }
   /** An own seat has no sealed orders. */
   | { readonly kind: 'seal'; readonly seat: SeatId; readonly label: string; readonly text: string }
+  /** Hot-seat: a different seat of this device is due. */
+  | { readonly kind: 'turn'; readonly seat: SeatId; readonly label: string; readonly text: string }
+  /** A player asks an own seat to agree. */
+  | { readonly kind: 'agree'; readonly label: string; readonly text: string }
+  | { readonly kind: 'end'; readonly label: string; readonly text: string }
   | { readonly kind: 'wait'; readonly text: string };
 
 const POST_LABELS: Partial<Record<string, string>> = {
@@ -29,7 +34,13 @@ export function nextAction(model: GameModel): NextAction {
     };
   }
   if (status.phase === 'lobby') return { kind: 'wait', text: lobbyWait(model) };
-  if (view?.over) return { kind: 'wait', text: 'The scenario is over. No more orders are due.' };
+  if (view?.over) {
+    return {
+      kind: 'end',
+      label: 'Show the result',
+      text: 'The scenario is over. No more orders are due.',
+    };
+  }
   if (ownSeats.length === 0) {
     return { kind: 'wait', text: `You hold no seat. ${waitText(status)}` };
   }
@@ -37,17 +48,40 @@ export function nextAction(model: GameModel): NextAction {
     .filter((seat) => seat.own && seat.waitingFor === 'commit')
     .map((seat) => seat.seat);
   const seat = activeSeat !== null && due.includes(activeSeat) ? activeSeat : due[0];
+  if (seat !== undefined && seat !== activeSeat) {
+    return {
+      kind: 'turn',
+      seat,
+      label: `Go to seat ${seat + 1}`,
+      text: `${count(due.length, 'seat')} on this device ${due.length === 1 ? 'has' : 'have'} no sealed orders.`,
+    };
+  }
   if (seat !== undefined) {
     return {
       kind: 'seal',
       seat,
-      label: hotSeat ? `Seal orders of seat ${seat + 1}` : 'Seal and post orders',
-      text: hotSeat
-        ? `${count(due.length, 'seat')} on this device ${due.length === 1 ? 'has' : 'have'} no sealed orders.`
-        : 'Your orders are due. Nobody can read sealed orders.',
+      label: hotSeat ? `Seal orders of seat ${seat + 1}` : 'Seal orders',
+      text: 'Give orders to your units. Then seal them. Nobody can read sealed orders.',
+    };
+  }
+  // A player who does not agree does nothing, so this step must not hide the seal step.
+  if (asksOwnSeat(model)) {
+    return {
+      kind: 'agree',
+      label: 'Answer a request',
+      text: 'A player asks for your agreement.',
     };
   }
   return { kind: 'wait', text: waitText(status) };
+}
+
+/** True when a proxy or a new player waits for the consent of an own seat. */
+function asksOwnSeat({ proxies, reseats, ownSeats }: GameModel): boolean {
+  return (
+    proxies.some(
+      (item) => !item.agreed && item.consentFrom !== null && ownSeats.includes(item.consentFrom),
+    ) || reseats.some((item) => item.missing.some((seat) => ownSeats.includes(seat)))
+  );
 }
 
 function lobbyWait(model: GameModel): string {

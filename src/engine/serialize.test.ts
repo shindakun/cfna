@@ -5,13 +5,16 @@ import { OrderType } from './orders';
 import { createGame } from './scenario';
 import { cloneState, deserialize, hashState, serialize } from './serialize';
 import { buildTestScenario } from './testScenario';
-import { type GameState, OFF_MAP } from './types';
+import { type GameState, MarchMode, OFF_MAP } from './types';
 
 function sampleState(): GameState {
   const state = createGame(buildTestScenario(), { seatCount: 10, battleWeek: true });
   state.units.get(7)!.hex = OFF_MAP;
   state.units.get(7)!.attachedTo = 2;
-  state.standing = [{ type: OrderType.Move, unit: 3, path: [0, 5, 4] }];
+  state.standing = [{ type: OrderType.Move, unit: 3, path: [0, 5, 4], mode: MarchMode.March }];
+  state.marchMinutes.set(3, 77);
+  state.conditions.get(3)!.fatigue = 20;
+  state.sightings.set(103, { hex: 44, day: 5, identified: true });
   return state;
 }
 
@@ -86,6 +89,9 @@ test('each change of the state changes the hash', () => {
     (s) => (s.calendar.nextBattleWeek = true),
     (s) => (s.nextUnitId += 1),
     (s) => (s.standing = []),
+    (s) => (s.conditions.get(1)!.strength = 50),
+    (s) => s.marchMinutes.set(3, 78),
+    (s) => (s.sightings.get(103)!.identified = false),
     (s) => (s.seats.get(1)!.commanderInChief = true),
   ];
   for (const change of changes) {
@@ -103,6 +109,19 @@ test('a state from before a section existed loads with the default and keeps its
   expect(serialize(loaded)).toEqual(old);
 });
 
+test('standing orders of version 1 load as tactical moves', () => {
+  // One group of moves: unit 3 with 3 steps. Version 1 has no march mode.
+  const old = { tag: 8, version: 1, payload: Uint8Array.of(1, 1, 1, 3, 3, 0 + 6 * 5 + 36 * 4) };
+  const bytes = editSections(serialize(sampleState()), (all) =>
+    all.map((section) => (section.tag === 8 ? old : section)),
+  );
+  const state = deserialize(bytes);
+  expect(state.standing).toEqual([
+    { type: OrderType.Move, unit: 3, path: [0, 5, 4], mode: MarchMode.Tactical },
+  ]);
+  expect(cloneState(state)).toEqual(state);
+});
+
 test('bad input fails with a clear code', () => {
   const good = serialize(sampleState());
   const code = (value: string) => expect.objectContaining({ code: value }) as Error;
@@ -112,7 +131,9 @@ test('bad input fails with a clear code', () => {
 
   expect(load((all) => [...all, extra])).toThrow(code('unknown-section'));
   expect(load((all) => all.filter((s) => s.tag !== 2))).toThrow(code('missing-section'));
-  expect(load((all) => all.reverse())).toThrow(code('not-canonical'));
+  expect(load(([first, second, ...rest]) => [second!, first!, ...rest])).toThrow(
+    code('not-canonical'),
+  );
   expect(load((all) => all.map((s) => (s.tag === 6 ? { ...s, version: 2 } : s)))).toThrow(
     code('unknown-version'),
   );

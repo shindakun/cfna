@@ -12,6 +12,8 @@
 export const RandomPurpose = {
   /** Test vectors and the golden record. No rule uses it. */
   KernelTest: 1,
+  /** Order of entry into a full hex. Ids: unit id, beat of the day. Rules file 03 section 5.3. */
+  EntryPriority: 300,
 } as const;
 export type RandomPurpose = (typeof RandomPurpose)[keyof typeof RandomPurpose];
 

@@ -91,6 +91,24 @@ function ridgeNoise(x: number, y: number): number {
   return 0.65 * ridge(valueNoise(x, y, 11)) + 0.35 * ridge(valueNoise(x * 2.1, y * 2.1, 12));
 }
 
+/** Marks the inner hexes that have the same values as all hexes that the kernel can reach. */
+function evenHexes(cols: number, rows: number, layers: readonly ArrayLike<number>[]): Uint8Array {
+  const even = new Uint8Array(cols * rows);
+  for (let row = 1; row < rows - 1; row++) {
+    for (let col = 2; col < cols - 2; col++) {
+      const at = row * cols + col;
+      let same = true;
+      for (let i = row - 1; i <= row + 1 && same; i++) {
+        for (let j = col - 2; j <= col + 2 && same; j++) {
+          for (const layer of layers) if (layer[i * cols + j] !== layer[at]) same = false;
+        }
+      }
+      if (same) even[at] = 1;
+    }
+  }
+  return even;
+}
+
 export function buildFields(map: TheatreMap): Fields {
   const bounds = mapBounds(map);
   const width = Math.ceil((bounds.maxX - bounds.minX) * SAMPLES_PER_HEX);
@@ -107,6 +125,7 @@ export function buildFields(map: TheatreMap): Fields {
   );
   const rough = Float32Array.from(map.terrain, (t) => ROUGHNESS[t] ?? 0);
 
+  const even = evenHexes(cols, rows, [land, metres, rough, distance]);
   const relief = new Float32Array(width * height);
   const data = new Uint8Array(width * height * 4);
   const reach = KERNEL_RADIUS * KERNEL_RADIUS;
@@ -121,8 +140,19 @@ export function buildFields(map: TheatreMap): Fields {
       let sumMetres = 0;
       let sumRough = 0;
       let sumDistance = 0;
+      const homeRow = Math.min(Math.max(middleRow, 0), rows - 1);
+      const home = homeRow * cols + Math.round(x - (middleRow & 1) / 2);
+      const isEven = even[home] === 1 && middleRow === homeRow;
+      if (isEven) {
+        // All hexes of the kernel are the same, so their mean is the value of one hex.
+        weight = 1;
+        sumLand = land[home]!;
+        sumMetres = metres[home]!;
+        sumRough = rough[home]!;
+        sumDistance = distance[home]!;
+      }
       // The kernel reaches 3 rows and 3 hexes in each row.
-      for (let row = middleRow - 1; row <= middleRow + 1; row++) {
+      for (let row = middleRow - 1; row <= middleRow + 1 && !isEven; row++) {
         const dy = y + row * ROW_STEP;
         const shift = (row & 1) / 2;
         const middleCol = Math.round(x - shift);

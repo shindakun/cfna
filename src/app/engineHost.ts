@@ -1,11 +1,12 @@
-import type { Side } from '../engine/index';
-import type { GameSetup, RulesPort, WindowInput } from '../proto/index';
+import type { MarchMode, Order, SeatId, Side, UnitId } from '../engine/index';
+import type { GameSetup, RulesPort, RulesState, SignatureCheck, WindowInput } from '../proto/index';
+import type { RouteRequest } from '../ui/planning';
 import type {
   EngineCall,
   EngineCalls,
   EngineRequest,
   EngineResponse,
-  ResolvedState,
+  Position,
 } from './engineProtocol';
 
 /** The part of `Worker` that the host uses. A test gives its own object. */
@@ -78,7 +79,7 @@ export class EngineHost {
     return this.call('scenarios', null);
   }
 
-  resolve(input: WindowInput): Promise<ResolvedState> {
+  resolve(input: WindowInput): Promise<RulesState> {
     return this.call('resolve', input);
   }
 
@@ -90,15 +91,51 @@ export class EngineHost {
     return this.call('mapFile', state);
   }
 
+  encodeOrders(orders: readonly Order[]): Promise<Uint8Array> {
+    return this.call('encodeOrders', orders);
+  }
+
+  decodeOrders(bytes: Uint8Array): Promise<readonly Order[]> {
+    return this.call('decodeOrders', bytes);
+  }
+
+  reachable(
+    at: Position,
+    unit: UnitId,
+    mode: MarchMode,
+  ): Promise<EngineCalls['reachable']['result']> {
+    return this.call('reachable', { at, unit, mode });
+  }
+
+  route(at: Position, request: RouteRequest): Promise<EngineCalls['route']['result']> {
+    return this.call('route', { at, request });
+  }
+
+  review(
+    at: Position,
+    seat: SeatId,
+    orders: readonly Order[],
+  ): Promise<EngineCalls['review']['result']> {
+    return this.call('review', { at, seat, orders });
+  }
+
+  replay(input: WindowInput, side: Side): Promise<EngineCalls['replay']['result']> {
+    return this.call('replay', { input, side });
+  }
+
+  verify(checks: readonly SignatureCheck[]): Promise<readonly boolean[]> {
+    return this.call('verify', checks);
+  }
+
+  ending(state: Uint8Array): Promise<EngineCalls['ending']['result']> {
+    return this.call('ending', state);
+  }
+
   /** The engine as the mail protocol sees it. */
-  rules(onResolved: (window: number, result: ResolvedState) => void): RulesPort {
+  rules(): RulesPort {
     return {
       initial: (setup: GameSetup) => this.call('initial', setup),
-      resolve: async (input) => {
-        const result = await this.resolve(input);
-        onResolved(input.window, result);
-        return { state: result.state, hash: result.hash };
-      },
+      resolve: (input) => this.resolve(input),
     };
   }
 

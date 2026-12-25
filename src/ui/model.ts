@@ -1,4 +1,4 @@
-import type { CalendarDate, GameEvent, SideView } from '../engine/index';
+import type { CalendarDate, Order, SideView } from '../engine/index';
 import type {
   Kind,
   ReceiveStatus,
@@ -23,6 +23,8 @@ export interface ScenarioInfo {
   readonly start: CalendarDate;
   readonly days: number;
   readonly units: number;
+  /** The names and the map are not real. */
+  readonly invented: boolean;
   /** One list for each seat count that the scenario supports. */
   readonly seatLists: readonly (readonly SeatPlan[])[];
 }
@@ -52,6 +54,31 @@ export interface JoinRequest {
   readonly seat: SeatId;
   readonly name: string;
   readonly own: boolean;
+  /** This key held a seat, or holds it now. False for a player who asks for a seat. */
+  readonly used: boolean;
+}
+
+/** A proxy that a commander posted for an absent seat in this window. */
+export interface ProxyProposal {
+  readonly id: string;
+  readonly target: SeatId;
+  readonly mode: 'orders' | 'standing' | 'withheld';
+  readonly author: SeatId;
+  /** The seat that must agree, or null when nobody must agree. */
+  readonly consentFrom: SeatId | null;
+  readonly agreed: boolean;
+}
+
+/** A new player for a seat. */
+export interface ReseatProposal {
+  readonly id: string;
+  readonly target: SeatId;
+  readonly name: string;
+  readonly fromWindow: number;
+  /** 15 is the host. */
+  readonly author: number;
+  /** Seats that did not agree yet. */
+  readonly missing: readonly SeatId[];
 }
 
 /** One line of the message history. */
@@ -90,14 +117,22 @@ export interface GameModel {
   /** The seat that the player looks through. Null for a device with no seat. */
   readonly activeSeat: SeatId | null;
   readonly joins: readonly JoinRequest[];
+  readonly proxies: readonly ProxyProposal[];
+  readonly reseats: readonly ReseatProposal[];
   /** Hash of the position, in hex. All players must have the same one. */
   readonly position: string;
+  /** What counted in each closed window, by seat: `own`, `proxy` or `standing`. */
+  readonly counted: readonly (readonly string[])[];
+  /** A window closed, and the player of the active seat did not look at the result. */
+  readonly unseenResult: boolean;
   readonly view: GameView | null;
   /** Own messages that the player did not post yet. */
   readonly outbox: readonly SignedMessage[];
   readonly messages: readonly MessageLine[];
-  /** Events of the last window that this client resolved. The replay of M3 reads them. */
-  readonly lastEvents: readonly GameEvent[];
+  /** The draft orders of the own seats that did not seal yet. They stay on this device. */
+  readonly drafts: ReadonlyMap<SeatId, readonly Order[]>;
+  /** The sealed orders of the own seats in this window. */
+  readonly sealed: ReadonlyMap<SeatId, readonly Order[]>;
 }
 
 /** The result of one message that the player opened. */

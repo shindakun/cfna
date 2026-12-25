@@ -12,6 +12,7 @@ import {
   CommandFunction,
   Echelon,
   type GameState,
+  Mobility,
   Nation,
   Posture,
   Side,
@@ -62,6 +63,9 @@ function blankState(): GameState {
     units: new Map(),
     control: new Uint8Array(0),
     standing: [],
+    conditions: new Map(),
+    marchMinutes: new Map(),
+    sightings: new Map(),
   };
 }
 
@@ -73,6 +77,23 @@ function readMember<T extends number>(
   const value = reader.u8();
   if (!isMember(table, value)) throw new DecodeError('bad-value', `Unknown ${name}: ${value}.`);
   return value;
+}
+
+const PERCENT_FIELDS = ['strength', 'cohesion', 'fatigue'] as const;
+
+function checkPercent(value: number): number {
+  if (value > 100) throw new RangeError(`A percent field has the value ${value}.`);
+  return value;
+}
+
+function percent(reader: ByteReader): number {
+  const value = reader.u8();
+  if (value > 100) throw new DecodeError('bad-value', `A percent field has the value ${value}.`);
+  return value;
+}
+
+function knownUnit(state: GameState, id: number): void {
+  if (!state.units.has(id)) throw new DecodeError('bad-value', `The state has no unit ${id}.`);
 }
 
 const SECTIONS: readonly Section[] = [
@@ -263,15 +284,77 @@ const SECTIONS: readonly Section[] = [
   {
     tag: 8,
     name: 'standing orders',
-    version: 1,
+    version: 2,
     required: false,
     isDefault: (state) => state.standing.length === 0,
     write: (w, state) => writeOrders(w, state.standing),
-    read(r, state) {
-      state.standing = readOrders(r);
+    read(r, state, version) {
+      // Version 1 has the bodies of orders version 1.
+      state.standing = readOrders(r, version);
       if (!state.standing.every(staysInForce)) {
         throw new DecodeError('bad-value', 'A standing order is not of a type that stays.');
       }
+    },
+  },
+  {
+    tag: 200,
+    name: 'unit condition',
+    version: 1,
+    required: false,
+    isDefault: (state) => state.conditions.size === 0,
+    write(w, state) {
+      w.map(state.conditions, (condition) => {
+        w.u8(condition.mobility);
+        for (const field of PERCENT_FIELDS) w.u8(checkPercent(condition[field]));
+      });
+    },
+    read(r, state) {
+      state.conditions = r.map((id) => {
+        knownUnit(state, id);
+        const mobility = readMember(r, Mobility, 'mobility class');
+        return { mobility, strength: percent(r), cohesion: percent(r), fatigue: percent(r) };
+      });
+    },
+  },
+  {
+    tag: 300,
+    name: 'march minutes',
+    version: 1,
+    required: false,
+    isDefault: (state) => state.marchMinutes.size === 0,
+    write: (w, state) => w.map(state.marchMinutes, (minutes) => w.uvarint(minutes)),
+    read(r, state) {
+      state.marchMinutes = r.map((id) => {
+        knownUnit(state, id);
+        const minutes = r.uvarint();
+        if (minutes === 0) throw new DecodeError('not-canonical', `Unit ${id} saved 0 minutes.`);
+        return minutes;
+      });
+    },
+  },
+  {
+    tag: 301,
+    name: 'sightings',
+    version: 1,
+    required: false,
+    isDefault: (state) => state.sightings.size === 0,
+    write(w, state) {
+      w.map(state.sightings, (sighting) => {
+        w.uvarint(sighting.hex);
+        w.uvarint(sighting.day);
+        w.bool(sighting.identified);
+      });
+    },
+    read(r, state) {
+      const hexes = hexCount(state.map);
+      state.sightings = r.map((id) => {
+        knownUnit(state, id);
+        const sighting = { hex: r.uvarint(), day: r.uvarint(), identified: r.bool() };
+        if (sighting.hex >= hexes) {
+          throw new DecodeError('bad-value', `The sighting of unit ${id} is off the grid.`);
+        }
+        return sighting;
+      });
     },
   },
 ];

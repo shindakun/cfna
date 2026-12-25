@@ -20,10 +20,17 @@ import {
   type TestGame,
 } from '../proto/testkit';
 import { decodeEngineOptions, encodeEngineOptions } from './engineOptions';
-import { RULES_VERSION, allScenarios, engineRules, initialState, protoSide } from './rulesPort';
+import {
+  RULES_VERSION,
+  TEST_SCENARIO,
+  allScenarios,
+  engineRules,
+  initialState,
+  protoSide,
+} from './rulesPort';
 
 function setupFor(seatCount: number, battleWeek = false): GameSetup {
-  const scenario = allScenarios()[0]!;
+  const scenario = allScenarios().find((item) => item.id === TEST_SCENARIO)!;
   const seats = scenario.seatLists.find((list) => list.length === seatCount)!;
   return {
     gameName: 'Adapter test',
@@ -104,7 +111,9 @@ describe('the engine behind the mail protocol', () => {
 
       const end = stateOf(game, seatCount - 1);
       expect(end.calendar.dayIndex).toBe(21);
-      expect(end.standing).toEqual(orders.get(0));
+      // The unit completed its move in the first window, so no standing order is left.
+      expect(end.standing).toEqual([]);
+      expect(end.units.get(axisUnit.id)!.hex).not.toBe(axisUnit.hex);
       expect(end.units.get(postureUnit.id)!.posture).toBe(Posture.Screen);
       // The hash of the protocol state is the hash of the engine state.
       expect(client(game, 0).rulesState!.hash).toEqual(hashState(end));
@@ -124,13 +133,15 @@ describe('the engine behind the mail protocol', () => {
     expect(stateOf(game, 2).standing).toEqual([]);
   });
 
-  it('keeps the state after the last window of the scenario', async () => {
+  it('ends the game after the last window of the scenario', async () => {
     const { game, mail } = await start(2);
-    for (let window = 0; window < 5; window++) {
+    for (let window = 0; window < 4; window++) {
       await commitAll(game, [0, 1]);
       await mail();
     }
-    expect(game.clients.map((item) => item.currentWindow)).toEqual([5, 5]);
+    expect(game.clients.map((item) => item.currentWindow)).toEqual([4, 4]);
+    expect(client(game, 0).status()).toMatchObject({ over: true, waitingOn: [] });
+    await expect(client(game, 0).createCommit(0, new Uint8Array(0))).rejects.toThrow();
     expect(stateOf(game, 0).calendar).toMatchObject({ dayIndex: 28, windowIndex: 4 });
     expect(hashes(game).size).toBe(1);
   });

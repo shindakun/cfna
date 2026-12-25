@@ -7,3 +7,4 @@ export * from './messages';
 export * from './records';
 export * from './rules';
 export * from './session';
+export * from './verifier';

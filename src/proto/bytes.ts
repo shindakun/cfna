@@ -137,20 +137,29 @@ export class ByteReader {
     throw new ProtoError('malformed', 'varint range');
   }
 
-  blob(): Uint8Array {
-    return this.fixed(this.varint());
+  /** A longer blob gives `too-large` before the reader copies it. */
+  blob(maxBytes = Infinity): Uint8Array {
+    const length = this.varint();
+    if (length > this.remaining) throw new ProtoError('truncated');
+    if (length > maxBytes) throw new ProtoError('too-large');
+    return this.fixed(length);
   }
 
   text(maxBytes: number): string {
-    const bytes = this.blob();
-    if (bytes.length > maxBytes) throw new ProtoError('malformed', 'long text');
+    const length = this.varint();
+    if (length > this.remaining) throw new ProtoError('truncated');
+    if (length > maxBytes) throw new ProtoError('malformed', 'long text');
+    const bytes = this.fixed(length);
     let value: string;
     try {
       value = decoder.decode(bytes);
     } catch {
       throw new ProtoError('malformed', 'text');
     }
-    if (/\p{Cc}/u.test(value)) throw new ProtoError('malformed', 'control character');
+    // Line ends and direction marks can make one text look like another text.
+    if (/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(value)) {
+      throw new ProtoError('malformed', 'control character');
+    }
     return value;
   }
 

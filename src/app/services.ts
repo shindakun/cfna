@@ -1,9 +1,10 @@
 import { RULES_VERSION } from '../engine/version';
-import { IndexedDbStore, MemoryStore } from '../store/index';
+import { IndexedDbStore, MemoryStore, StoreVersionError } from '../store/index';
 import type { GameStore } from '../store/store';
 import type { Services } from '../ui/services';
 import { EngineHost } from './engineHost';
 import { Games } from './games';
+import type { GameEngine } from './games';
 import { MapData } from './mapData';
 import { makeSharing } from './sharing';
 import { Notices, SettingsStore, safeStorage } from './state';
@@ -35,10 +36,13 @@ function makeLock(): Lock {
 async function openStore(notices: Notices): Promise<GameStore> {
   try {
     return await IndexedDbStore.open();
-  } catch {
+  } catch (error) {
     notices.add({
       id: 'store',
-      text: 'This browser window cannot store games. They go away when you close it. Export a save file, or use a normal window.',
+      text:
+        error instanceof StoreVersionError
+          ? `${error.message} Until then this window shows no games. They are safe.`
+          : 'This browser window cannot store games. They go away when you close it. Export a save file, or use a normal window.',
     });
     return new MemoryStore();
   }
@@ -48,6 +52,30 @@ async function openStore(notices: Notices): Promise<GameStore> {
 function keepStorage(): void {
   const { storage } = navigator as Partial<Navigator>;
   storage?.persist?.().catch(() => undefined);
+}
+
+/** The engine for the games. The map goes to the engine before the first question about a state. */
+function withMap(
+  engine: EngineHost,
+  maps: MapData,
+  scenarios: () => ReturnType<EngineHost['scenarios']>,
+): GameEngine {
+  const rules = engine.rules();
+  return {
+    scenarios,
+    rules: () => ({
+      initial: (setup) => maps.ready().then(() => rules.initial(setup)),
+      resolve: (input) => maps.ready().then(() => rules.resolve(input)),
+    }),
+    view: (state, side) => engine.view(state, side),
+    encodeOrders: (orders) => engine.encodeOrders(orders),
+    decodeOrders: (bytes) => engine.decodeOrders(bytes),
+    reachable: (at, unit, mode) => maps.ready().then(() => engine.reachable(at, unit, mode)),
+    route: (at, request) => maps.ready().then(() => engine.route(at, request)),
+    review: (at, seat, orders) => maps.ready().then(() => engine.review(at, seat, orders)),
+    replay: (input, side) => maps.ready().then(() => engine.replay(input, side)),
+    ending: (state) => maps.ready().then(() => engine.ending(state)),
+  };
 }
 
 export async function startApp(): Promise<App> {
@@ -79,17 +107,8 @@ export async function startApp(): Promise<App> {
   const readScenarios = () => (scenarios ??= engine.scenarios());
   const games = new Games({
     store,
-    engine: {
-      scenarios: readScenarios,
-      view: (state, side) => engine.view(state, side),
-      rules(onResolved) {
-        const rules = engine.rules(onResolved);
-        return {
-          initial: (setup) => maps.ready().then(() => rules.initial(setup)),
-          resolve: (input) => maps.ready().then(() => rules.resolve(input)),
-        };
-      },
-    },
+    engine: withMap(engine, maps, readScenarios),
+    verifier: (checks) => engine.verify(checks),
     rulesVersion: RULES_VERSION,
     now: () => Date.now(),
     lock: makeLock(),

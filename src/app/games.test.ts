@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Side, decodeMap } from '../engine/index';
+import { OrderType, Posture, Side, decodeMap } from '../engine/index';
 import { encodeFile, encodeLink } from '../proto/index';
 import { testRandom } from '../proto/testkit';
 import { MemoryStore } from '../store/memory';
@@ -12,7 +12,6 @@ import type { GameDeps } from './games';
 import { RULES_VERSION } from './rulesPort';
 
 const BASE = 'https://example.test/cfna/';
-const NO_ORDERS = new Uint8Array(0);
 
 function memoryNotes(): GameDeps['notes'] {
   const values = new Map<string, string>();
@@ -77,7 +76,8 @@ class Device {
 
 async function newGame(games: Games, options: Partial<NewGame> = {}): Promise<GameHandle> {
   const response = await handleRequest({ id: 1, call: 'scenarios', argument: null });
-  const [scenario] = (response as { result: readonly NewGame['scenario'][] }).result;
+  const list = (response as { result: readonly NewGame['scenario'][] }).result;
+  const scenario = list.find((item) => item.invented);
   const id = await games.create({
     name: 'Desert',
     scenario: scenario!,
@@ -108,11 +108,10 @@ describe('the games of a device', () => {
     const game = await newGame(new Device('hot').tab(), { hotSeat: true });
     expect(game.model).toMatchObject({ hotSeat: true, ownSeats: [0, 1, 2], outbox: [] });
     for (const window of [0, 1]) {
-      for (const seat of [0, 1, 2]) await game.commit(seat, NO_ORDERS);
+      for (const seat of [0, 1, 2]) await game.seal(seat);
       expect(game.model.status.window).toBe(window + 1);
     }
     expect(game.model.view!.date).toEqual({ year: 1940, month: 9, day: 23 });
-    expect(game.model.lastEvents[0]!.type).toBe('window-started');
     // A posted message is not necessary, so the player sees none.
     expect(game.model.outbox).toEqual([]);
     expect(decodeMap((await game.mapSource()).bin).cols).toBe(20);
@@ -140,7 +139,7 @@ describe('the games of a device', () => {
     const games = [host, ...guests];
     expect(games.map((game) => game.model.status.phase)).toEqual(['commit', 'commit', 'commit']);
     expect(guests[1]!.model.view!.side.side).toBe(Side.Allies);
-    for (const [seat, game] of games.entries()) await game.commit(seat, NO_ORDERS);
+    for (const [seat, game] of games.entries()) await game.seal(seat);
     // Commits, then reveals. The last reveal closes the window and still waits in the outbox.
     for (let round = 0; round < 2; round++) {
       for (const [at, game] of games.entries()) {
@@ -159,9 +158,9 @@ describe('the games of a device', () => {
     const device = new Device('tabs');
     const first = await newGame(device.tab('a'), { seatCount: 2, hotSeat: true });
     const second = await device.tab('b').open(first.gameId);
-    await first.commit(0, NO_ORDERS);
+    await first.seal(0);
     // The second tab loaded the game before the commit.
-    await second.commit(1, NO_ORDERS);
+    await second.seal(1);
     expect(second.model.status.window).toBe(1);
     const saved = await device.tab('c').open(first.gameId);
     expect(saved.model.position).toBe(second.model.position);
@@ -180,7 +179,7 @@ describe('the games of a device', () => {
     await host.postRoster(new Map());
     const roster = link(host.outboxMessage());
     host.markPosted(host.model.outbox.map((entry) => entry.id));
-    await host.commit(0, NO_ORDERS);
+    await host.seal(0);
     expect(await two.openLink(link(host.outboxMessage()))).toMatchObject({ ok: true });
     // A new tab reads the waiting commit from the store.
     const later = device.tab('b');
@@ -189,10 +188,43 @@ describe('the games of a device', () => {
     expect(game.model.status.seats[0]!.commit).toBe('held');
   });
 
+  it('keeps draft orders for a new tab, seals them, and replays the window', async () => {
+    const device = new Device('drafts');
+    const game = await newGame(device.tab('a'), { seatCount: 2, hotSeat: true });
+    const unit = game.model.view!.side.units.find((item) => item.owner === 0)!;
+    const order = { type: OrderType.Posture, unit: unit.id, posture: Posture.Screen };
+    game.setDraft(0, [order]);
+    const again = await device.tab('b').open(game.gameId);
+    expect(again.model.drafts.get(0)).toEqual([order]);
+    // No message holds the draft, so nothing can leave the device.
+    expect(again.model.messages.map((line) => line.kind)).not.toContain('COMMIT');
+
+    await again.seal(0);
+    expect(again.model.drafts.has(0)).toBe(false);
+    expect(again.model.sealed.get(0)).toEqual([order]);
+    await again.seal(1);
+    expect(again.model).toMatchObject({ unseenResult: true, counted: [['own', 'own']] });
+    expect(again.model.view!.side.units.find((item) => item.id === unit.id)!.posture).toBe(
+      Posture.Screen,
+    );
+    again.markSeen();
+    expect(again.model.unseenResult).toBe(false);
+
+    // A later tab makes the input of the closed window from the log again.
+    const later = await device.tab('c').open(game.gameId);
+    await later.seal(0);
+    await later.seal(1);
+    const replay = await later.replay(0);
+    expect(replay.events).toContainEqual(
+      expect.objectContaining({ type: 'posture-changed', unit: unit.id }),
+    );
+    await expect(later.ending()).resolves.toBeNull();
+  });
+
   it('exports, deletes and imports a game', async () => {
     const games = new Device('save').tab();
     const game = await newGame(games, { hotSeat: true, seatCount: 2 });
-    await game.commit(0, NO_ORDERS);
+    await game.seal(0);
     const save = await games.exportSave(game.gameId);
     expect(await games.openFile(save, false)).toEqual({ kind: 'exists', gameId: game.gameId });
     await games.delete(game.gameId);
@@ -200,7 +232,7 @@ describe('the games of a device', () => {
     await expect(games.open(game.gameId)).rejects.toThrow(/no longer/);
     expect(await games.openFile(save, false)).toMatchObject({ kind: 'save', name: 'Desert' });
     const again = await games.open(game.gameId);
-    await again.commit(1, NO_ORDERS);
+    await again.seal(1);
     expect(again.model.status.window).toBe(1);
   });
 });

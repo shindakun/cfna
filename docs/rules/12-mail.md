@@ -159,7 +159,9 @@ Rules for the UI:
 - `u8`, `u32`: unsigned, little-endian.
 - `varint`: unsigned LEB128, 0 to 2^32 - 1, shortest form only.
 - `blob`: varint length, then the bytes.
-- `text`: a blob with UTF-8, at most 64 bytes, no control characters.
+- `text`: a blob with UTF-8, at most 64 bytes. No control characters, no line
+  or paragraph separators, no direction marks. A name also needs one character
+  that shows. Two names then cannot look the same because of hidden marks.
 
 A decoder rejects bytes after the end, a long varint and bad UTF-8. One message
 has one encoding.
@@ -233,6 +235,24 @@ varint  count
 A bundle has no signature. Each message in it has one. A bundle cannot hold a
 bundle. One bad message does not stop the others.
 
+A decoder refuses a bundle with a message of a different game id. The app files
+a bundle by the id in its header, so the header must be true.
+
+A bundle holds verified messages only. The exported log of the client also
+holds the messages that wait, with a mark (`logEntries`).
+
+### 6.6 Limits
+
+A decoder checks each limit before it copies the data.
+
+| Item | Limit |
+| --- | --- |
+| orders in one message | 1 MiB |
+| engine options in an INVITE | 4,096 bytes |
+| proxy wait hours | 8,760 |
+| seats | 10 |
+| messages in a bundle | 20,000 |
+
 ## 7. Hashes
 
 All integers are little-endian u32 or u8.
@@ -280,6 +300,12 @@ stops the reveal.
 
 A message for a later window waits. The highest window is 4,095.
 
+**End of the game.** The rules engine reports the end with `over: true`. The
+session then opens no more windows. `createCommit`, `createProxy` and a CONSENT
+for a proxy throw `game-over`. A commit, a reveal or a proxy that arrives gets
+`game-over`. The log keeps it, because a late agreement can open the last
+window again. `status().over` is true and no seat has work.
+
 ### 8.1 Result codes
 
 `accepted` counts now. `held` waits. `duplicate` changes nothing. `rejected`
@@ -311,9 +337,17 @@ does not count. The text for the player is in `src/proto/errors.ts`.
 | `proxy-counts` | Proxy or standing orders count for this seat |
 | `consent-too-late` | The consenter released orders before the consent |
 | `history-changed` | The message changes the result of a closed window |
+| `game-over` | The game is over. No seat posts orders |
+| `log-full` | The log holds enough messages of this kind from this seat |
 
-A message with an unknown key goes to a waiting list of 256 entries. The client
-checks the list again after a ROSTER or a RESEAT.
+A message with an unknown key goes to a waiting list. The client checks the
+list again after a ROSTER or a RESEAT. The list holds 256 messages, 64 for each
+sender and 8 MiB.
+
+The id of a message does not cover the signature. A false copy therefore has
+the id of the real message. `LogEntry.key` is the id for a verified message,
+and the id plus a hash of the signature for a message that waits. The store
+must use the key.
 
 ### 8.2 Two different messages from one seat
 
@@ -322,9 +356,47 @@ checks the list again after a ROSTER or a RESEAT.
   The commanders settle it with a proxy (section 9).
 - A second commit for a closed window changes nothing. The exported log omits
   it, so a player cannot stop the resync of another player.
+- A second ROSTER is evidence only. The exported log omits it, so a restart
+  keeps the first roster.
+- Two reveals can open one commit with different proxied masks. Then a bit
+  counts only when it is set in both. The result does not depend on the order
+  of arrival.
 - A client that saw both commits while the window was open can stay behind
   clients that saw one. It opens a bundle from one of them as a new log, with
   its own secrets.
+
+### 8.3 Limits against a flood
+
+A player with a valid key can sign any number of messages. The log keeps this
+many. A message over a limit gets `log-full`. A limit never stops the first
+commit or a matching reveal for the current state.
+
+| Message | Limit |
+| --- | --- |
+| COMMIT for one state | 2 (the full proof) |
+| REVEAL before the commit | 4 |
+| COMMIT or REVEAL for other states, for each seat, window and kind | 8 |
+| PROXY for each author, window and target | 8 |
+| RESEAT for each author and window | 8 |
+| CONSENT for each sender and window: known target, unknown target | 8, 16 |
+| JOIN for each seat: in one bundle, one link at a time | 32, 256 |
+| late evidence | 64 |
+| bad signatures checked in one batch | 300 |
+
+A proposal that a held consent names has no limit.
+
+### 8.4 Signature checks
+
+`ClientPorts.verifier` is optional. It takes a list of `{ unsigned, signature,
+publicKey }` and returns a list of booleans, or a promise of it. The app can
+run it in a worker. Without it the session checks on its own thread
+(`verifyInThread`). When the verifier fails, or gives no boolean for a check,
+the session does that check itself. The verifier is part of the trusted code
+of the client.
+
+A snapshot names the messages of closed windows that this client checked: 16
+bytes of SHA-256 for each, over the id and the signature. A restart does not
+check them again. It checks each other message.
 
 ## 9. Absent players
 
@@ -371,7 +443,14 @@ Decisions:
    waits. An INVITE option lets the other commander declare standing orders
    alone. The other commander can then test salts before the commit, because
    the absent seat adds nothing to the seed. The option is off by default.
-9. **Two proposals from one author.** The second is `equivocation`. The
+9. **A mark with no proxy.** A commander can mark a proxy in its reveal that
+   does not exist. All clients then wait for it. After the waiting time the two
+   authorities agree on `withheld` for that commander. Its marks then do not
+   count.
+10. **An early reveal.** A seat can post its reveal before all commits are in.
+   This stops proxy orders, because the author could read it. It does not stop
+   standing orders, as long as the consenter did not release its own reveal.
+11. **Two proposals from one author.** The second is `equivocation`. The
    consent names one message id, and that proposal counts.
 
 ### 9.3 Reseat
@@ -387,6 +466,13 @@ Decisions:
 - The start is the current window when the former holder sent no commit in it.
   If not, the start is the next window.
 - The client refuses consent when the former holder is active in that window.
+- A side with one seat has one exception. When the holder sent a commit and no
+  reveal, and the waiting time is over, the new key can start in the current
+  window. No proxy exists for that side, so the game would stop for ever. The
+  new holder can read the released orders first. The other commander accepts
+  this with the consent.
+- The client computes the holders again from the ROSTER after each RESEAT and
+  CONSENT, in rounds. The order of arrival does not change the result.
 - The new player signs the JOIN, so nobody can give a seat to a stranger's key.
 - The host key is not necessary. A lost host key does not stop a reseat.
 - In a game with two seats, one player alone can replace the key of the other
@@ -405,8 +491,9 @@ Decisions:
 ## 10. Rules engine interface
 
 `src/proto/rules.ts` has two methods: `initial(setup)` and `resolve(input)`.
-Both return state bytes and a 32-byte hash. Both can return a promise, so the
-engine can run in a worker.
+Both return state bytes, a 32-byte hash and an optional `over` flag. Both can
+return a promise, so the engine can run in a worker. All clients must report
+the end in the same window.
 
 `resolve` must accept any order bytes. A player can sign bad orders. Each
 client must ignore them in the same way. An error in one client stops that
@@ -422,9 +509,16 @@ The save file is `"CFNS"`, u8 version 1, SHA-256 of the body, then raw DEFLATE
 of the body. It holds the private keys. The player must not share it. The
 extension is `.cfnasave`, so it does not look like a message file.
 
-The check on `strict` durability used the IndexedDB types in TypeScript. No
-test in this milestone used IndexedDB in a real browser. The tests use
-`fake-indexeddb` 6.2.9 (Apache-2.0, development only).
+A database from a newer build gives `StoreVersionError` with a text for the
+player. When a newer build in a different tab upgrades the database, this build
+closes its connection.
+
+The save file takes out control and direction marks from the game name. It
+refuses a game id that is not hex and a time that is not a number.
+
+The unit tests use `fake-indexeddb` 6.2.9 (Apache-2.0, development only).
+`tests/e2e/render.spec.ts` uses the IndexedDB of Chromium: save, page reload,
+read, export, delete, import and upgrade. No test used Firefox or Safari.
 
 ## 12. Measurements
 
@@ -476,3 +570,28 @@ Time on the development PC with Node 26.13.1: a log of 1,212 messages (10
 seats, 60 windows) took 2.5 s with all signature checks and the stub engine.
 The same log took 0.12 s with a snapshot. A campaign of 420 windows has 8,400
 turn messages. No phone was measured. Run a full check in the worker.
+
+## 13. Hostile review
+
+The attacker is a player with a valid key, or a person who can change a link.
+`src/proto/hostile.test.ts` holds the attacks. `src/proto/fuzz.test.ts` sends
+40,000 mutated inputs to the decoders and 6,000 hostile messages to a session.
+Each input gives a result or a `ProtoError`.
+
+These risks stay:
+
+- An authority can sign two commits and send one to each player. The client of
+  the victim can release its orders before it sees the second commit. The two
+  commits are the proof.
+- With `soleSideStanding` a changed client can skip the waiting time.
+- Two commanders who work together can change old windows with a late
+  agreement. In a game with two seats, one opponent can do it. The status then
+  shows `history-changed`.
+- The host can put a different key in the ROSTER. The victim sees that the seat
+  is not its own.
+- The last player to reveal can read the other orders and refuse to reveal
+  (section 9.4).
+- An error in the rules engine is not a `ProtoError`. The session passes it on.
+
+The review did not cover the source of `@noble/ed25519`, `@noble/hashes` and
+`fflate`, the timing of private key operations, or a changed browser.

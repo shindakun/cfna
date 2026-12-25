@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { createGame } from './scenario';
 import { hashState } from './serialize';
-import { DAY_STEPS, type StepContext } from './steps';
+import { DAY_STEPS, type StepContext, groundMovement } from './steps';
 import { buildTestScenario } from './testScenario';
 
 test('the steps have the sequence of design section 8.5', () => {
@@ -20,7 +20,7 @@ test('the steps have the sequence of design section 8.5', () => {
 });
 
 // A milestone that adds a rule removes its step from this test.
-test('the steps have no rules yet', () => {
+test('the other steps have no rules yet', () => {
   const state = createGame(buildTestScenario(), { seatCount: 2 });
   const before = hashState(state);
   const context: StepContext = {
@@ -34,6 +34,6 @@ test('the steps have no rules yet', () => {
       throw new Error('A step gave an event.');
     },
   };
-  for (const step of DAY_STEPS) step(context);
+  for (const step of DAY_STEPS) if (step !== groundMovement) step(context);
   expect(hashState(state)).toEqual(before);
 });

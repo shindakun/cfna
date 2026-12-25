@@ -112,6 +112,9 @@ ascend, short input and extra input. The error is a `DecodeError` with a stable
 | Unit      | name, side, nation, kind, echelon, formation, attachment, owner, hex, posture |
 | Control   | one byte for each hex: 0 none, 1 Axis, 2 Allies               |
 | Standing orders | orders in force, in canonical order                     |
+| Condition | mobility, strength, cohesion, fatigue of a unit. Rules file 02 |
+| March minutes | saved minutes of a unit with a move. Rules file 03          |
+| Sighting  | last hex, day, identified, for a known enemy unit. Rules file 03 |
 
 Ids are positive integers. Id 0 means "none". Seat ids are the exception: they
 run from 0 to 9. An id never comes back after its entity is gone.
@@ -127,7 +130,8 @@ The state names its map by the SHA-256 of the map file. It does not hold the map
 data. The interface of design 5.4 has no map argument, so the app calls
 `registerMap(map)` one time after the file loads. A rule gets the map from
 `context.map()`. A missing map is an error. The engine can use only the map with
-the correct hash, so the result stays a function of the state.
+the correct hash, so the result stays a function of the state. `createGame`
+and `validateOrders` also need the map from M3 on.
 
 ### 5.2 Calendar
 
@@ -136,7 +140,8 @@ Day 0 is 1940-09-09. `dateOf` and `dayIndexOf` convert without `Date`.
 A turn has 7 days from the start day of the scenario. A normal turn is one
 window. A battle week has windows of 2, 2 and 3 days. The last window stops at
 the end day of the scenario. `battleWeek` applies to the current turn and
-`nextBattleWeek` to the next turn. No order sets them yet.
+`nextBattleWeek` to the next turn. A battle week order sets `nextBattleWeek`
+(rules file 02 section 3.4).
 
 ### 5.3 Growth
 
@@ -168,6 +173,13 @@ each section:     tag uvarint, version uvarint, payload as bytes
 | 6   | units           | no       |
 | 7   | control         | yes      |
 | 8   | standing orders | no       |
+| 200 | unit condition  | no       |
+| 300 | march minutes   | no       |
+| 301 | sightings       | no       |
+
+All sections have version 1, except section 8. Section 8 has version 2 since M3,
+because a move has a march mode. The reader loads a version 1 move as a tactical
+move.
 
 Tags ascend. The kernel owns tags 1 to 99. Rules file NN owns the tags from
 NN * 100 to NN * 100 + 99.
@@ -185,23 +197,30 @@ missing section shows at once in tests.
 
 ## 7. Orders
 
-`Orders` is the change list of one seat for one window. A unit has at most one
-order of each type.
+`Orders` is the change list of one seat for one window. The subject of an order
+is a unit, a formation, or the number 1 when it has none. A subject has at most
+one order of each type.
 
 ```
-orders version    uvarint, now 1
+orders version    uvarint, now 2
 group count       uvarint
 each group:       type uvarint, order count uvarint, orders
-each order:       unit id minus the previous unit id, then the body
+each order:       subject id minus the previous subject id, then the body
 ```
 
-Types and unit ids ascend, so the same orders always give the same bytes. An
+Types and subject ids ascend, so the same orders always give the same bytes. An
 unknown type fails with `unknown-order-type`.
 
-| Type | Order   | Body                                         | Stays in force |
-| ---- | ------- | -------------------------------------------- | -------------- |
-| 1    | move    | step count, then 3 directions in each byte   | yes            |
-| 2    | posture | posture id                                   | no             |
+| Type | Order       | Subject   | Body                                                  | Stays in force |
+| ---- | ----------- | --------- | ----------------------------------------------------- | -------------- |
+| 1    | move        | unit      | march mode, step count, then 3 directions in each byte | yes            |
+| 2    | posture     | unit      | posture id                                            | no             |
+| 3    | transfer    | formation | seat id, uvarint                                      | no             |
+| 4    | battle week | 1         | empty                                                 | no             |
+
+Version 1 had types 1 and 2 only, and a move had no march mode. `decodeOrders`
+refuses version 1. A game from a different rules version cannot continue in this
+build, so no version 1 orders can arrive.
 
 A path byte is `d0 + 6 * d1 + 36 * d2`. The value 0 fills the last byte.
 A path has 1024 steps or fewer.
@@ -211,7 +230,8 @@ empty path cancels it. A posture order changes the posture of the unit, and the
 unit keeps that posture.
 
 `validateOrders` gives one issue for each illegal order, with a stable code. The
-engine accepts an order only from the owner seat of the unit. `resolveWindow`
+engine accepts an order only from the seat with the authority: the owner of the
+unit, or the commander-in-chief (rules file 02). `resolveWindow`
 drops an illegal order and adds an `order-rejected` event. All clients drop the
 same orders.
 
@@ -222,6 +242,10 @@ scenario has one table of commands. It has one seat list for each seat count,
 and each seat list deals out all commands. A wrong scenario throws a
 `ScenarioError`.
 
+`parseScenario(json)` reads a scenario file. Rules file 02 section 5 states the
+format. `createGame` checks the terrain and the stacking of each unit, so the app
+calls `registerMap` first.
+
 `buildTestScenario()` gives a small invented scenario: 20 by 12 hexes, 16 units,
 28 days, and seat lists for 2, 3 and 10 seats. It also registers its map.
 
@@ -230,19 +254,19 @@ and each seat list deals out all commands. A wrong scenario throws a
 1. Copy the state.
 2. Check the orders of each seat. Update the standing orders and postures.
 3. For each day, run the 10 steps of `DAY_STEPS`, move the calendar on, and hash
-   the state.
+   the state. After the last day, the transfers take effect before the hash.
 4. Return the state, the events and one hash for each day.
 
 The last day hash equals `hashState` of the new state. The window index goes up
-before that hash. The steps are in `steps.ts` with the names of design 8.5. They
-have no rules in M1.
+before that hash. The steps are in `steps.ts` with the names of design 8.5. M3
+has the rules of step 5. The other steps have no rules yet.
 
 Events are not in the state. Each client makes them again.
 
 ## 10. Golden record
 
-`golden.ts` plays three fixed games: 2 seats, 3 seats, and 10 seats with a
-battle week. It uses no Node API. `golden.fixture.json` holds the results.
+`golden.ts` plays four fixed games: 2 seats, 3 seats, 10 seats with a battle
+week, and a crowded game on a random map with contacts, full hexes and draws. It uses no Node API. `golden.fixture.json` holds the results.
 
 The golden test fails when a hash changes. If a change is correct, write the
 fixture again and explain the change in the build log:
@@ -271,9 +295,8 @@ npx vitest run src/engine/golden.test.ts -u
    cancels it.
 4. Add a case to `applyOrders` in `resolve.ts` when the order acts at once.
 
-The first two types name a unit. An order for a convoy or a squadron needs a
-different subject. Then change the `unit` key of the codec to a general subject
-id. The bytes stay the same.
+`orderSubject` gives the subject id of each order type. Add a case for a type that
+names a convoy or a squadron.
 
 A change of an existing body raises `ORDERS_VERSION`. The standing orders use
 the same bodies, so it also raises the version of section 8.
@@ -291,7 +314,8 @@ the rules file.
 3. Iterate with `sortedKeys` or `sortedValues`.
 4. Change only `context.state`. Add new events to `GameEvent` in `events.ts`.
 5. Remove the step from the "no rules yet" test. Write the golden fixture again.
-6. Raise `RULES_VERSION` when released games exist.
+6. Raise `RULES_VERSION` when a build with the old rules is public. M3 raised it
+   to 2, because the M2 build is on the public page.
 
 ## 12. Measured time
 

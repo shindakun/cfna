@@ -1,29 +1,39 @@
-import type { SideView, Unit } from '../../engine/index';
+import { createContext } from 'preact';
+import { useContext } from 'preact/hooks';
+import type { Formation, Order, Unit } from '../../engine/index';
 import type { MapSource } from '../../render/api';
-import type { GameModel } from '../model';
-import { Icon } from '../parts';
+import type { GameModel, SeatId } from '../model';
+import { Button, Icon } from '../parts';
+import type { Places } from '../places';
 import {
   BAND_NAMES,
   ECHELON_NAMES,
   FLAG_NAMES,
   KIND_NAMES,
+  MOBILITY_NAMES,
   NATION_NAMES,
   POSTURE_NAMES,
   TERRAIN_NAMES,
-  count,
+  contactName,
   hexText,
-  standingText,
+  seenText,
 } from '../text';
 import type { Selection } from './MapPane';
+import { orderText } from './OrdersPanel';
+import type { OrderBook } from './useOrders';
 
 /** The panels that show units and formations of the own side. */
 
+/** False while the player writes orders for an absent seat. */
+export const IsOwnSeat = createContext(true);
+
 /** Marks whose unit it is, with a sign and with words. */
 export function Relation({ unit, seat }: { unit: Pick<Unit, 'owner'>; seat: number | null }) {
+  const isOwnSeat = useContext(IsOwnSeat);
   return unit.owner === seat ? (
     <span class="owner owner--own">
       <Icon name="star" />
-      Your seat
+      {isOwnSeat ? 'Your seat' : `Seat ${unit.owner + 1}`}
     </span>
   ) : (
     <span class="owner">Seat {unit.owner + 1}</span>
@@ -32,55 +42,74 @@ export function Relation({ unit, seat }: { unit: Pick<Unit, 'owner'>; seat: numb
 
 export function UnitPanel(props: {
   model: GameModel;
+  book: OrderBook;
+  places: Places;
   selection: Selection;
   source: MapSource | null;
-  onUnit: (unit: Unit) => void;
+  onUnit: (unit: number) => void;
 }) {
-  const { model, selection, source } = props;
-  const { hex } = selection;
-  const view = model.view!;
-  if (!hex) {
+  const { model, book, places, selection, source } = props;
+  const { hex, inHex, units: chosen } = selection;
+  const { side } = model.view!;
+  if (!hex && chosen.length === 0) {
     return (
       <p class="empty">
-        Nothing is selected. Select a hex on the map, or a unit in the formation list.
+        Nothing is selected. Select a unit or a hex on the map, or a unit in the formation list.
       </p>
     );
   }
-  const units = selection.units.flatMap(
-    (id) => view.side.units.find((unit) => unit.id === id) ?? [],
-  );
-  const contacts = view.side.enemyContacts.filter((item) => selection.units.includes(item.unit));
-  const unit = units.find((item) => item.id === selection.unit);
+  const list = hex ? inHex : chosen;
+  const units = list.flatMap((id) => side.units.find((unit) => unit.id === id) ?? []);
+  const contacts = side.enemyContacts.filter((item) => list.includes(item.unit));
+  const unit = chosen.length === 1 ? units.find((item) => item.id === chosen[0]) : undefined;
   return (
     <div class="stack" data-testid="unit-panel">
-      <div>
-        <h3>Hex {hexText(hex)}</h3>
-        {source && <p class="hint">{hexDescription(source, hex)}</p>}
-      </div>
-      {units.length === 0 && contacts.length === 0 && <p class="empty">No known unit is here.</p>}
-      {contacts.length > 0 && <p>{count(contacts.length, 'enemy unit')} seen here.</p>}
-      {units.length > 1 && (
-        <ul class="unit-list" aria-label="Units in this hex">
+      {unit && <UnitFacts unit={unit} model={model} book={book} places={places} />}
+      {units.length > (unit ? 1 : 0) && (
+        <ul class="unit-list" aria-label={hex ? 'Units in this hex' : 'Selected units'}>
           {units.map((item) => (
             <li key={item.id}>
               <UnitButton
                 unit={item}
-                seat={model.activeSeat}
-                selected={item.id === selection.unit}
+                seat={book.seat}
+                selected={chosen.includes(item.id)}
                 onClick={() => {
-                  props.onUnit(item);
+                  props.onUnit(item.id);
                 }}
               />
             </li>
           ))}
         </ul>
       )}
-      {unit && <UnitFacts unit={unit} side={view.side} seat={model.activeSeat} />}
+      {contacts.map((contact) => (
+        <article class="unit-card" key={contact.unit}>
+          <h3>{contactName(contact)}</h3>
+          <dl class="facts">
+            <dt>Size</dt>
+            <dd>
+              {contact.identified
+                ? ECHELON_NAMES[contact.echelon]
+                : 'Not known. No unit of yours was next to it'}
+            </dd>
+            <dt>Sighting</dt>
+            <dd>{seenText(contact, side.calendar.dayIndex)}</dd>
+          </dl>
+        </article>
+      ))}
+      {hex && (
+        <div>
+          <h3>Hex {hexText(hex)}</h3>
+          {source && <p class="hint">{hexDescription(source, hex)}</p>}
+          {list.length === 0 && <p class="hint">Your side sees no unit here.</p>}
+        </div>
+      )}
     </div>
   );
 }
 
-function UnitFacts({ unit, side, seat }: { unit: Unit; side: SideView; seat: number | null }) {
+function UnitFacts(props: { unit: Unit; model: GameModel; book: OrderBook; places: Places }) {
+  const { unit, model, book, places } = props;
+  const { side } = model.view!;
   const names: string[] = [];
   for (let id = unit.attachedTo || unit.formation; id !== 0;) {
     const formation = side.formations.find((item) => item.id === id);
@@ -88,29 +117,58 @@ function UnitFacts({ unit, side, seat }: { unit: Unit; side: SideView; seat: num
     names.push(formation.name);
     id = formation.parent;
   }
-  const orders = side.standing.filter((order) => order.unit === unit.id);
+  const state = side.conditions.get(unit.id);
+  const own = unit.owner === book.seat;
+  const lines = own ? book.lines.filter((line) => orderUnitId(line.order) === unit.id) : [];
   return (
     <article class="unit-card">
       <h3>{unit.name}</h3>
-      <Relation unit={unit} seat={seat} />
+      <Relation unit={unit} seat={book.seat} />
       <dl class="facts">
         <dt>Type</dt>
         <dd>
           {KIND_NAMES[unit.kind]}, {ECHELON_NAMES[unit.echelon].toLowerCase()}
+          {state && `. ${MOBILITY_NAMES[state.mobility]}`}
         </dd>
         <dt>Nation</dt>
         <dd>{NATION_NAMES[unit.nation]}</dd>
         <dt>Formation</dt>
-        <dd>{names.join(', ')}</dd>
+        <dd>{names.join(', ') || 'None'}</dd>
+        {state && (
+          <>
+            <dt>Strength</dt>
+            <dd>{state.strength} %</dd>
+            <dt>Cohesion</dt>
+            <dd>{state.cohesion} %</dd>
+            <dt>Fatigue</dt>
+            <dd>{state.fatigue} %</dd>
+          </>
+        )}
         <dt>Posture</dt>
         <dd>{POSTURE_NAMES[unit.posture]}</dd>
-        <dt>Standing orders</dt>
-        <dd>{orders.length > 0 ? orders.map(standingText).join(', ') : 'None'}</dd>
+        {own && (
+          <>
+            <dt>Orders</dt>
+            <dd>
+              {lines.length === 0
+                ? 'None. It holds'
+                : lines.map((line) => (
+                    <div key={line.key}>
+                      {line.state === 'cancelled'
+                        ? 'The move is cancelled'
+                        : orderText(model, places, line.order).text}
+                      {line.issue && <span class="hint--error"> {line.issue}</span>}
+                    </div>
+                  ))}
+            </dd>
+          </>
+        )}
       </dl>
-      <p class="hint">Milestones M3 and M4 add movement, personnel, tanks and guns.</p>
     </article>
   );
 }
+
+const orderUnitId = (order: Order): number | null => ('unit' in order ? order.unit : null);
 
 function UnitButton(props: {
   unit: Unit;
@@ -137,50 +195,78 @@ function UnitButton(props: {
 /** The order of battle of the own side, as a tree. */
 export function FormationPanel(props: {
   model: GameModel;
-  selected: number | null;
-  onUnit: (unit: Unit) => void;
+  /** The seat that gives orders now. */
+  seat: SeatId | null;
+  selected: readonly number[];
+  onUnit: (unit: number) => void;
+  /** Selects many units for one order. */
+  onUnits: (units: readonly number[]) => void;
 }) {
-  const { model } = props;
+  const { model, seat, selected } = props;
+  const isOwnSeat = useContext(IsOwnSeat);
   const { side } = model.view!;
   if (side.formations.length === 0) {
     return <p class="empty">You hold no seat in this game, so the app shows no units.</p>;
   }
+  const parts = (id: number): readonly Formation[] =>
+    side.formations.filter((formation) => formation.parent === id);
+  const unitsOf = (id: number): readonly Unit[] =>
+    side.units.filter((unit) => (unit.attachedTo || unit.formation) === id);
+  const ownUnits = (id: number): number[] => [
+    ...unitsOf(id)
+      .filter((unit) => unit.owner === seat && unit.hex >= 0)
+      .map((unit) => unit.id),
+    ...parts(id).flatMap((part) => ownUnits(part.id)),
+  ];
   const branch = (parent: number) => (
     <ul class="tree">
-      {side.formations
-        .filter((formation) => formation.parent === parent)
-        .map((formation) => (
+      {parts(parent).map((formation) => {
+        const own = ownUnits(formation.id);
+        return (
           <li key={formation.id}>
             <details open>
               <summary>
                 <span class="tree__name">{formation.name}</span>
                 <span class="tree__meta">
                   {ECHELON_NAMES[formation.echelon]},{' '}
-                  {formation.owner === model.activeSeat
+                  {formation.owner === seat && isOwnSeat
                     ? 'your seat'
                     : `seat ${formation.owner + 1}`}
                 </span>
               </summary>
+              {own.length > 1 && (
+                <Button
+                  icon="stack"
+                  aria-label={`Select all ${own.length} own units of ${formation.name}`}
+                  aria-pressed={
+                    own.length === selected.length && own.every((id) => selected.includes(id))
+                  }
+                  onClick={() => {
+                    props.onUnits(own);
+                  }}
+                >
+                  Select all {own.length}
+                </Button>
+              )}
               <ul class="unit-list">
-                {side.units
-                  .filter((unit) => (unit.attachedTo || unit.formation) === formation.id)
-                  .map((unit) => (
-                    <li key={unit.id}>
-                      <UnitButton
-                        unit={unit}
-                        seat={model.activeSeat}
-                        selected={unit.id === props.selected}
-                        onClick={() => {
-                          props.onUnit(unit);
-                        }}
-                      />
-                    </li>
-                  ))}
+                {unitsOf(formation.id).map((unit) => (
+                  <li key={unit.id}>
+                    <UnitButton
+                      unit={unit}
+                      seat={seat}
+                      selected={selected.includes(unit.id)}
+                      onClick={() => {
+                        props.onUnit(unit.id);
+                      }}
+                    />
+                  </li>
+                ))}
               </ul>
-              {side.formations.some((item) => item.parent === formation.id) && branch(formation.id)}
+              {parts(formation.id).length > 0 && branch(formation.id)}
             </details>
           </li>
-        ))}
+        );
+      })}
     </ul>
   );
   return branch(0);

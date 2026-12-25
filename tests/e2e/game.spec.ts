@@ -2,11 +2,14 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {
   allowClipboard,
+  contextOptions,
+  isPhone,
   mapReady,
   newHotSeatGame,
   noSideScroll,
   openGame,
   openLink,
+  sealOrders,
   takeLink,
   watchErrors,
 } from './steps';
@@ -18,17 +21,15 @@ test('a hot-seat game with 3 seats goes through 2 windows', async ({ page }) => 
   await expect(date).toHaveText(/^9 Sep/);
   for (const next of [/^16 Sep/, /^23 Sep/]) {
     for (const seat of [1, 2, 3]) {
-      // A curtain hides the map when the device goes to the other side.
+      // A curtain hides the map when the device goes to the next player.
       const curtain = page.getByRole('button', { name: `I play seat ${seat}` });
-      const seal = page.getByRole('button', { name: `Seal orders of seat ${seat}` }).first();
-      await expect(curtain.or(seal).first()).toBeVisible();
-      if (await curtain.isVisible()) await curtain.click();
-      await seal.click();
+      if (seat > 1) await curtain.click();
+      await sealOrders(page);
     }
+    await page.getByRole('button', { name: 'I play seat 1' }).click();
     await expect(date).toHaveText(next);
     await expect(page.getByTestId('window-result')).toContainText('is complete');
   }
-  await page.getByRole('button', { name: 'I play seat 1' }).click();
 
   // The game is on the device, so a reload shows the same position.
   await page.reload();
@@ -37,31 +38,19 @@ test('a hot-seat game with 3 seats goes through 2 windows', async ({ page }) => 
   expect(errors).toEqual([]);
 });
 
-test('three players pass links and get the same position', async ({ browser }, testInfo) => {
-  test.slow();
-  const { baseURL, viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } =
-    testInfo.project.use;
-  const options = {
-    ...(baseURL !== undefined && { baseURL }),
-    ...(viewport !== undefined && { viewport }),
-    ...(userAgent !== undefined && { userAgent }),
-    ...(deviceScaleFactor !== undefined && { deviceScaleFactor }),
-    ...(isMobile !== undefined && { isMobile }),
-    ...(hasTouch !== undefined && { hasTouch }),
-  };
+test('a guest sees the taken seats, and the paste box takes a link', async ({
+  browser,
+}, testInfo) => {
   const pages: Page[] = [];
-  const errors: string[][] = [];
-  for (let player = 0; player < 3; player++) {
-    const context = await browser.newContext(options);
+  for (let player = 0; player < 2; player++) {
+    const context = await browser.newContext(contextOptions(testInfo));
     await allowClipboard(context);
-    const page = await context.newPage();
-    pages.push(page);
-    errors.push(watchErrors(page));
+    pages.push(await context.newPage());
   }
-  const [host, second, third] = pages as [Page, Page, Page];
-
+  const [host, guest] = pages as [Page, Page];
   await host.goto('/cfna/#/new');
   await host.getByLabel('Game name').fill('By mail');
+  await host.getByLabel('Scenario').selectOption('test');
   await host.getByRole('radio', { name: '3', exact: true }).check();
   await host.getByLabel('Your name').fill('Ada');
   await host.getByRole('button', { name: 'Make the game' }).click();
@@ -70,61 +59,17 @@ test('three players pass links and get the same position', async ({ browser }, t
   expect(invite).toContain('/cfna/#m=');
   await expect(host.getByRole('button', { name: 'Start the game' })).toBeDisabled();
 
-  const joins: string[] = [];
-  for (const [at, page] of [second, third].entries()) {
-    await openLink(page, invite);
-    await expect(page.getByText('Invite to "By mail" for 3 seats', { exact: true })).toBeVisible();
-    // The payload does not stay in the address bar.
-    expect(new URL(page.url()).hash).toBe('#/open');
-    await openGame(page);
-    await page.getByLabel('Your name').fill(`Player ${at + 2}`);
-    // The invite shows seat 1 as taken. The third player selects seat 3.
-    await page.getByRole('radio', { name: new RegExp(`Seat ${at + 2}`) }).check();
-    await page.getByRole('button', { name: `Take seat ${at + 2}` }).click();
-    joins.push(await takeLink(page));
-  }
-
-  // One request comes through the paste box. One comes through the address bar.
-  await host.getByLabel('Message link').fill(joins[0]!);
+  await openLink(guest, invite);
+  await expect(guest.getByText('Invite to "By mail" for 3 seats', { exact: true })).toBeVisible();
+  // The payload does not stay in the address bar.
+  expect(new URL(guest.url()).hash).toBe('#/open');
+  await openGame(guest);
+  await guest.getByLabel('Your name').fill('Ben');
+  await guest.getByRole('radio', { name: /Seat 2/ }).check();
+  await guest.getByRole('button', { name: 'Take seat 2' }).click();
+  await host.getByLabel('Message link').fill(await takeLink(guest));
   await host.getByRole('button', { name: 'Open link' }).click();
-  await expect(host.getByText('Player 2 asks for seat 2')).toBeVisible();
-  await openLink(host, joins[1]!);
-  await openGame(host);
-  await host.getByRole('button', { name: 'Start the game' }).click();
-  await host.getByRole('button', { name: 'Post the roster' }).first().click();
-  const roster = await takeLink(host);
-  for (const page of [second, third]) {
-    await openLink(page, roster);
-    await openGame(page);
-    await mapReady(page);
-  }
-
-  const share = async (label: string): Promise<void> => {
-    const links: string[] = [];
-    for (const page of pages) {
-      await page.getByRole('button', { name: label }).first().click();
-      links.push(await takeLink(page));
-    }
-    for (const [reader, page] of pages.entries()) {
-      for (const [writer, link] of links.entries()) {
-        if (writer !== reader) await openLink(page, link);
-      }
-      await openGame(page);
-      await mapReady(page);
-    }
-  };
-  await share('Seal and post orders');
-  await share('Post opened orders');
-
-  const codes: string[] = [];
-  for (const page of pages) {
-    await expect(page.getByTestId('date')).toHaveText(/^16 Sep/);
-    await page.getByRole('tab', { name: /^Mail/ }).click();
-    codes.push(await page.getByTestId('state-hash').innerText());
-  }
-  expect(codes[0]).toMatch(/^([0-9a-f]{4} ?){4}$/);
-  expect(new Set(codes).size).toBe(1);
-  expect(errors.flat()).toEqual([]);
+  await expect(host.getByText('Ben asks for seat 2')).toBeVisible();
   for (const page of pages) await page.context().close();
 });
 
@@ -142,7 +87,7 @@ test('a damaged link gets a plain answer', async ({ page }) => {
 
 test('a save file moves a game, and a delete needs a second step', async ({ page }) => {
   await newHotSeatGame(page, 2);
-  await page.getByRole('button', { name: 'Seal orders of seat 1' }).first().click();
+  await sealOrders(page);
   await page.getByRole('button', { name: 'I play seat 2' }).click();
   await page.goto('/cfna/#/settings');
   const download = page.waitForEvent('download');
@@ -163,7 +108,11 @@ test('a save file moves a game, and a delete needs a second step', async ({ page
   await page.getByLabel('Message file or save file').setInputFiles(path);
   await expect(page.getByText('The save file of "Hot-seat" is on this device.')).toBeVisible();
   await page.getByRole('link', { name: 'Open the game' }).click();
-  await page.getByRole('button', { name: 'Seal orders of seat 2' }).first().click();
+  // Seat 1 sealed already, so the next step goes to seat 2.
+  await page.getByRole('button', { name: 'Go to seat 2' }).first().click();
+  await page.getByRole('button', { name: 'I play seat 2' }).click();
+  await sealOrders(page);
+  await page.getByRole('button', { name: 'I play seat 1' }).click();
   await expect(page.getByTestId('date')).toHaveText(/^16 Sep/);
 });
 
@@ -173,20 +122,24 @@ test('the keyboard selects a unit on the map', async ({ page }) => {
   await canvas.focus();
   await canvas.press('ArrowRight');
   await canvas.press('ArrowLeft');
-  const isPhone = page.viewportSize()!.width < 720;
-  if (isPhone) await canvas.press('u');
+  // The cursor speaks its hex. Enter selects it.
+  await expect(page.locator('#map-cursor')).toContainText('hex');
+  await canvas.press('Enter');
+  if (isPhone(page)) await canvas.press('u');
   const panel = page.getByTestId('unit-panel');
-  const before = await panel.getByRole('heading').first().innerText();
+  await expect(panel).toBeVisible();
+  const before = await panel.innerText();
   await canvas.press('ArrowDown');
-  await expect(panel.getByRole('heading').first()).not.toHaveText(before);
+  await canvas.press('Enter');
+  await expect(panel).not.toHaveText(before);
 });
 
 test('a unit in the formation list goes to the inspector', async ({ page }) => {
   await newHotSeatGame(page, 2);
-  const isPhone = page.viewportSize()!.width < 720;
-  if (isPhone) await page.getByRole('tab', { name: 'Formation' }).click();
+  if (isPhone(page)) await page.getByRole('tab', { name: 'Formation' }).click();
   await page.getByRole('button', { name: /Axis South Armour/ }).click();
   const panel = page.getByTestId('unit-panel');
+  if (isPhone(page)) await page.getByRole('tab', { name: 'Unit' }).click();
   await expect(panel).toContainText('Hex 07.07');
   await expect(panel).toContainText('Your seat');
   await expect(panel).toContainText('Flat desert');

@@ -141,3 +141,17 @@ export function useModel(game: GameHandle): GameModel {
   useSource(subscribe);
   return game.model;
 }
+
+/** The local time. It changes each half minute, so a waiting time ends on the screen too. */
+export function useNow(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(Date.now());
+    }, 30_000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, []);
+  return now;
+}

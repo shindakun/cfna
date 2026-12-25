@@ -2,10 +2,11 @@
  * The day-step sequence of design section 8.5. See docs/rules/00-kernel.md section 9.
  *
  * Each step is a function of the step context. A step changes only `context.state` and adds
- * events with `context.emit`. The steps have no rules in M1.
+ * events with `context.emit`.
  */
 import type { GameEvent } from './events';
 import type { TheatreMap } from './map';
+import { moveUnits } from './movement';
 import type { GameState } from './types';
 
 export interface StepContext {
@@ -21,8 +22,6 @@ export interface StepContext {
 }
 
 export type DayStep = (context: StepContext) => void;
-
-export const MOVEMENT_PULSES = 4;
 
 /** Step 1. No rules yet. M6 adds them. */
 export function weather(): void {}
@@ -49,18 +48,12 @@ export function sea(): void {}
 /** Step 4. No rules yet. M5 adds them. */
 export function supplyDistribution(): void {}
 
-/** Step 5: ground movement in 4 pulses. */
+/** Step 5: ground movement in 4 pulses. Rules file 03. */
 export function groundMovement(context: StepContext): void {
-  for (let pulse = 0; pulse < MOVEMENT_PULSES; pulse++) movementPulse(context, pulse);
+  moveUnits(context);
 }
 
-/**
- * One movement pulse, 0 to 3. No rules yet. M3 adds them. Until then a move order stays in the
- * standing orders and no unit moves.
- */
-export const movementPulse: (context: StepContext, pulse: number) => void = () => {};
-
-/** Step 6. No rules yet. M3 and M4 add them. */
+/** Step 6. No rules yet. M4 adds them. */
 export function reserveReaction(): void {}
 
 /** Step 7. No rules yet. M4 adds them. */

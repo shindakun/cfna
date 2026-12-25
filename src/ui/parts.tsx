@@ -20,6 +20,16 @@ const ICONS = {
   tree: 'M9 4h6v4H9zM3 16h6v4H3zM15 16h6v4h-6zM12 8v4M6 16v-4h12v4',
   mail: 'M3.5 6h17v12h-17zM3.5 6.5 12 13l8.5-6.5',
   panel: 'M3.5 5h17v14h-17zM14.5 5v14',
+  undo: 'M8 5 4 9l4 4M4 9h10a5 5 0 0 1 0 10H9',
+  trash: 'M5 7h14M9 7V4.5h6V7M7 7l1 12.5h8L17 7M10.5 10.5v6M13.5 10.5v6',
+  move: 'M4 18c4 0 3-7 7-7h7M14.5 7.5 18 11l-3.5 3.5M4 18v.2',
+  flag: 'M6 21V4M6 5h11l-2.5 4L17 13H6',
+  play: 'M7 5l12 7-12 7z',
+  pause: 'M8 5v14M16 5v14',
+  next: 'M9 5l7 7-7 7',
+  end: 'M6 5l8 7-8 7zM18 5v14',
+  stack: 'M4 8l8-4 8 4-8 4zM4 12l8 4 8-4M4 16l8 4 8-4',
+  person: 'M12 4a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7M5 20c0-4 3-6 7-6s7 2 7 6',
   star: 'M12 4.5l2.2 4.9 5.3.5-4 3.6 1.2 5.2L12 16l-4.7 2.7 1.2-5.2-4-3.6 5.3-.5z',
 } as const;
 export type IconName = keyof typeof ICONS;

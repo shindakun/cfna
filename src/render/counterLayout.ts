@@ -17,7 +17,12 @@ export const MARKER_PX = 25;
 const CLUSTER_PX = 27;
 /** Two markers of different relations move apart to this distance. */
 const APART_PX = 27;
-const APART_LIMIT_PX = 26;
+const APART_LIMIT_PX = 44;
+/** A marker that stands further from its hex than this has a line to the hex. */
+const LEADER_FROM_PX = MARKER_PX / 2 + 4;
+export const CAPTION_PX = 14;
+/** The layout changes when the zoom crosses one of these steps. */
+const STEPS_PER_OCTAVE = 3;
 
 const MIDDLE_SIZE = 0.8;
 const NEAR_SIZE = 0.68;
@@ -46,11 +51,41 @@ export interface CounterSprite {
   /** Ids of the units that this counter stands for. */
   readonly units: readonly number[];
   readonly hex: HexRef;
+  /** Name of the formation, on a far marker. */
+  readonly caption?: string;
+  /** World distance to the place where the counter was before a move. */
+  readonly drift?: { readonly x: number; readonly y: number };
+}
+
+/** The name plate of a far marker. The offset and the size are CSS pixels. */
+export interface Caption {
+  readonly marker: CounterSprite;
+  readonly dx: number;
+  readonly dy: number;
+  readonly width: number;
+}
+
+/** A line from a hex to a marker or a name that stands away from it. CSS pixels, y grows up. */
+export interface Leader {
+  readonly x: number;
+  readonly y: number;
+  readonly from: { readonly x: number; readonly y: number };
+  readonly to: { readonly x: number; readonly y: number };
+  readonly drift?: { readonly x: number; readonly y: number } | undefined;
 }
 
 export function detailLevel(pixelsPerHex: number): DetailLevel {
   if (pixelsPerHex < MIDDLE_FROM) return 'far';
   return pixelsPerHex < NEAR_FROM ? 'middle' : 'near';
+}
+
+export function zoomStep(pixelsPerHex: number): number {
+  return Math.floor(Math.log2(pixelsPerHex) * STEPS_PER_OCTAVE + 1e-9);
+}
+
+/** The lowest zoom of a step. A layout for this zoom has enough space in the full step. */
+export function stepPixels(step: number): number {
+  return 2 ** (step / STEPS_PER_OCTAVE);
 }
 
 const key = (hex: HexRef): number => hex.row * 4096 + hex.col;
@@ -173,13 +208,23 @@ function most<T extends string>(values: readonly T[]): T {
   return best;
 }
 
+/** The name of the largest formation, and the number of other formations. */
+function captionOf(units: readonly UnitSprite[]): string {
+  const named = units.flatMap((unit) => (unit.formationLabel ? [unit.formationLabel] : []));
+  if (named.length === 0) return '';
+  const others = new Set(units.map((unit) => unit.formation)).size - 1;
+  return others > 0 ? `${most(named)} +${others}` : most(named);
+}
+
 const ECHELONS: readonly UnitEchelon[] = [
+  'battery',
   'company',
   'battalion',
   'regiment',
   'brigade',
   'division',
   'corps',
+  'army',
 ];
 
 /** Units of a formation that are further apart than this get their own marker, in hexes. */
@@ -249,12 +294,131 @@ export function layoutFar(
       count: units.length,
       selected: units.some((unit) => selected.has(unit.id)),
       units: units.map((unit) => unit.id),
+      caption: captionOf(units),
     };
   });
   moveApart(markers, pixelsPerHex);
   // Own units go on top.
   const order = { enemy: 0, 'same-side': 1, 'own-seat': 2 } as const;
   return markers.sort((a, b) => order[a.relation] - order[b.relation] || b.y - a.y);
+}
+
+/**
+ * Places the name plates of far markers. A large marker comes first. A plate goes below, above,
+ * right or left of its marker. It does not show when it covers a marker or a different plate.
+ */
+export function layoutCaptions(
+  markers: readonly CounterSprite[],
+  pixelsPerHex: number,
+  widthOf: (text: string) => number,
+): Caption[] {
+  const boxes = markers.map((m) => ({
+    x: m.x * pixelsPerHex + m.dx,
+    y: m.y * pixelsPerHex + m.dy,
+    halfX: m.size / 2,
+    halfY: m.size / 2,
+  }));
+  const result: Caption[] = [];
+  const order = { 'own-seat': 0, 'same-side': 1, enemy: 2 } as const;
+  const sorted = markers
+    .filter((m) => m.caption)
+    .sort((a, b) => b.count - a.count || order[a.relation] - order[b.relation]);
+  for (const marker of sorted) {
+    const width = widthOf(marker.caption!) + 6;
+    const side = (marker.size + width) / 2 + 1;
+    const rise = (marker.size + CAPTION_PX) / 2 + 1;
+    // The count badge is on the top right corner.
+    for (const [dx, dy] of [
+      [0, -rise],
+      [0, rise + 6],
+      [side + 7, 0],
+      [-side, 0],
+    ] as const) {
+      const x = marker.x * pixelsPerHex + marker.dx + dx;
+      const y = marker.y * pixelsPerHex + marker.dy + dy;
+      const isFree = boxes.every(
+        (box) =>
+          Math.abs(box.x - x) >= box.halfX + width / 2 ||
+          Math.abs(box.y - y) >= box.halfY + CAPTION_PX / 2,
+      );
+      if (!isFree) continue;
+      boxes.push({ x, y, halfX: width / 2, halfY: CAPTION_PX / 2 });
+      result.push({ marker, dx: marker.dx + dx, dy: marker.dy + dy, width });
+      break;
+    }
+  }
+  return result;
+}
+
+/** Lines to the markers that moved away from their hexes. */
+export function markerLeaders(markers: readonly CounterSprite[]): Leader[] {
+  return markers
+    .filter((m) => Math.max(Math.abs(m.dx), Math.abs(m.dy)) > LEADER_FROM_PX)
+    .map((m) => ({
+      x: m.x,
+      y: m.y,
+      from: { x: 0, y: 0 },
+      to: { x: m.dx, y: m.dy },
+      drift: m.drift,
+    }));
+}
+
+const worldOffset = (from: HexRef, to: HexRef) => {
+  const a = hexToWorld(from);
+  const b = hexToWorld(to);
+  return { x: a.x - b.x, y: a.y - b.y };
+};
+
+/**
+ * Counters while units move. `index` has the new positions and `origins` the old hexes. Units that
+ * move together make one stack. The units that stay keep their counters.
+ */
+export function layoutMove(
+  index: UnitIndex,
+  origins: ReadonlyMap<number, HexRef>,
+  layout: (index: UnitIndex) => CounterSprite[],
+): CounterSprite[] {
+  const groups = new Map<string, UnitSprite[]>();
+  const still: UnitSprite[] = [];
+  for (const unit of index.units) {
+    const from = origins.get(unit.id);
+    if (!from) {
+      still.push(unit);
+      continue;
+    }
+    const name = `${key(from)}:${key(unit.hex)}`;
+    const group = groups.get(name);
+    if (group) group.push(unit);
+    else groups.set(name, [unit]);
+  }
+  const moving = [...groups.values()].flatMap((group) => {
+    const drift = worldOffset(origins.get(group[0]!.id)!, group[0]!.hex);
+    return layout(new UnitIndex(group)).map((counter) => ({ ...counter, drift }));
+  });
+  return [...layout(new UnitIndex(still)), ...moving];
+}
+
+/** Far markers while units move. Each new marker starts at the old marker of most of its units. */
+export function driftMarkers(
+  before: readonly CounterSprite[],
+  after: readonly CounterSprite[],
+  pixelsPerHex: number,
+): CounterSprite[] {
+  const old = new Map<number, CounterSprite>();
+  for (const marker of before) for (const id of marker.units) old.set(id, marker);
+  return after.map((marker) => {
+    const counts = new Map<CounterSprite, number>();
+    for (const id of marker.units) {
+      const from = old.get(id);
+      if (from) counts.set(from, (counts.get(from) ?? 0) + 1);
+    }
+    const [best] = [...counts].sort((a, b) => b[1] - a[1]);
+    if (!best) return marker;
+    const [from] = best;
+    const x = from.x - marker.x + (from.dx - marker.dx) / pixelsPerHex;
+    const y = from.y - marker.y + (from.dy - marker.dy) / pixelsPerHex;
+    return Math.hypot(x, y) < 1e-6 ? marker : { ...marker, drift: { x, y } };
+  });
 }
 
 function join(target: Group, other: Group): void {
@@ -267,7 +431,7 @@ function join(target: Group, other: Group): void {
 
 /** Pushes close markers apart by a few pixels. */
 function moveApart(markers: { x: number; y: number; dx: number; dy: number }[], px: number): void {
-  for (let pass = 0; pass < 8; pass++) {
+  for (let pass = 0; pass < 24; pass++) {
     let moved = false;
     for (let i = 0; i < markers.length; i++) {
       const a = markers[i]!;

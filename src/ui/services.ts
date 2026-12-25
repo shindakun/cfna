@@ -1,6 +1,9 @@
+import type { Order, SideView } from '../engine/index';
 import type { SeatId } from '../proto/index';
 import type { MapSource, MapView, MapViewEvents, UnitSprite } from '../render/api';
 import type { GameModel, GameSummary, IntakeResult, ScenarioInfo } from './model';
+import type { Planner } from './planning';
+import type { Ending, ReplayData } from './replay';
 import type { Settings } from './settings';
 
 /** What the UI needs from the app layer. `src/app/services.ts` supplies it. */
@@ -29,8 +32,31 @@ export interface GameHandle {
   join(seat: SeatId, name: string): Promise<void>;
   /** The host starts the game. `choices` gives a JOIN id for a seat with two requests. */
   postRoster(choices: ReadonlyMap<SeatId, string>): Promise<void>;
-  /** Seals the orders of a seat. M2 has no order screen, so the caller gives empty bytes. */
-  commit(seat: SeatId, orders: Uint8Array): Promise<void>;
+  /** Saves the draft orders of a seat on this device. It writes them before it returns. */
+  setDraft(seat: SeatId, orders: readonly Order[]): void;
+  /** Seals the draft of an own seat and makes the COMMIT. */
+  seal(seat: SeatId): Promise<void>;
+  /**
+   * Proposes orders for an absent seat: the draft of that seat, or its standing orders.
+   * `alsoAbsent` names other seats that sent nothing.
+   */
+  proposeProxy(
+    target: SeatId,
+    use: 'draft' | 'standing',
+    alsoAbsent: readonly SeatId[],
+  ): Promise<void>;
+  /** Agrees to a proxy or to a new player with each own seat that has the authority. */
+  consent(id: string): Promise<void>;
+  /** Proposes the player of a seat request as the new holder of that seat. */
+  proposeReseat(joinId: string): Promise<void>;
+  /** Paths and checks from the rules engine for the position of the open window. */
+  readonly planner: Planner;
+  /** The player of the active seat looked at the result of the last window. */
+  markSeen(): void;
+  /** What the side of the active seat saw in a closed window. */
+  replay(window: number): Promise<ReplayData>;
+  /** The result of the scenario. Null while days are left. */
+  ending(): Promise<Ending | null>;
   /** Marks own messages as posted. The mark stays on this device. */
   markPosted(ids: readonly string[]): void;
   /** The invite with the requests that this device holds. */
@@ -39,8 +65,11 @@ export interface GameHandle {
   outboxMessage(): Uint8Array;
   bundle(fromWindow?: number): Uint8Array;
   message(id: string): Uint8Array | null;
-  /** Counters for the map, from the side view of the active seat. */
-  sprites(): readonly UnitSprite[];
+  /**
+   * Counters for the map, from the side view of the active seat. The replay gives the view of an
+   * earlier moment.
+   */
+  sprites(side?: SideView): readonly UnitSprite[];
   mapSource(): Promise<MapSource>;
 }
 

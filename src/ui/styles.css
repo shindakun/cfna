@@ -360,6 +360,11 @@ input[type='checkbox'] {
   grid-column: 2;
 }
 
+.check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+}
+
 .choice,
 .seat-plans {
   display: grid;
@@ -1053,12 +1058,13 @@ select.top-bar__seat {
 }
 
 .toast .message {
+  flex-wrap: wrap;
   align-items: center;
-  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
 }
 
 .toast span {
-  flex: 1;
+  flex: 1 1 12rem;
 }
 
 .game--wide .toast {
@@ -1318,6 +1324,368 @@ select.top-bar__seat {
   border-bottom: 1px solid var(--rule);
 }
 
+/* Orders */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.map-frame {
+  position: absolute;
+  inset: 0;
+}
+
+.map-labels {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.map-wait {
+  position: absolute;
+  top: 40%;
+  left: 50%;
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-3) var(--space-4);
+  transform: translateX(-50%);
+  border: 1px solid var(--edge);
+  background: var(--surface);
+}
+
+.spinner {
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 3px solid var(--rule);
+  border-top-color: var(--mark);
+  border-radius: 50%;
+  animation: spin 900ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.order-bar {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--edge);
+  background: var(--raised);
+}
+
+.order-bar__text {
+  display: grid;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.order-bar__text strong {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.order-bar__text strong .icon {
+  color: var(--mark);
+}
+
+.order-bar__text span {
+  font-size: 0.9375rem;
+}
+
+.order-bar__row {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: var(--space-2);
+}
+
+.order-bar__row select {
+  flex: 1 1 6rem;
+  min-width: 0;
+  padding-inline: var(--space-2);
+}
+
+.order-bar__row .button {
+  flex: none;
+  padding-inline: var(--space-3);
+  background: var(--surface);
+}
+
+.order-bar__row .button--primary {
+  background: var(--action);
+}
+
+.order-bar__row .button:disabled {
+  background: var(--raised);
+}
+
+.right .order-bar__row {
+  flex-wrap: wrap;
+}
+
+.right .order-bar--plan select {
+  flex-basis: 100%;
+}
+
+.order-bar__wide {
+  grid-column: 1 / -1;
+}
+
+.sheet .order-bar {
+  padding: 0 var(--space-3) var(--space-2);
+  background: transparent;
+}
+
+/* The sheet stays low while the player draws a move. */
+.sheet .order-bar__hint {
+  display: none;
+}
+
+.sheet .order-bar--plan {
+  border-bottom: 0;
+}
+
+/* Two lines, so the map does not jump when the text changes. */
+.sheet .order-bar--plan .order-bar__text span {
+  min-height: 2.6em;
+}
+
+.orders-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.order-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr));
+  gap: 0 var(--space-4);
+}
+
+.order-list__line {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  border-bottom: 1px solid var(--rule);
+}
+
+.order-list__body {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  min-height: var(--target);
+  padding: var(--space-2) 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.35;
+  text-align: left;
+}
+
+button.order-list__body {
+  cursor: pointer;
+}
+
+button.order-list__body:hover {
+  background: var(--raised);
+}
+
+.order-list__subject {
+  font-weight: 600;
+}
+
+.order-list__state {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+.order-list__state.hint--error {
+  color: var(--bad);
+}
+
+.order-list__state .icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+.struck {
+  text-decoration: line-through;
+}
+
+.actions--end {
+  justify-content: flex-end;
+}
+
+.remedy {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--rule);
+}
+
+.remedy > .field {
+  width: 100%;
+}
+
+.dialog__body h3,
+.stack h3 {
+  font-size: var(--text-body);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th,
+.table td {
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.table td:last-child {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The three steps of a window */
+
+.phases {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 0;
+  border: 1px solid var(--rule);
+  list-style: none;
+}
+
+.phases li {
+  display: grid;
+  padding: var(--space-2) var(--space-3);
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+.phases li + li {
+  border-left: 1px solid var(--rule);
+}
+
+.phases li[aria-current] {
+  background: var(--mark-fill);
+  box-shadow: inset 0 -3px 0 var(--mark);
+  color: var(--ink);
+}
+
+/* Replay */
+
+.replay-bar {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.replay-bar__head,
+.replay-bar__row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.replay-bar__head strong {
+  flex: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.replay-bar__head select {
+  width: auto;
+}
+
+.replay-bar__row .button--primary {
+  flex: 1 1 6rem;
+  max-width: 10rem;
+}
+
+.replay-bar__row select {
+  flex: 0 1 7rem;
+  width: auto;
+  min-width: 0;
+}
+
+/* Two lines, so the controls do not move under the finger. */
+.replay-bar__line {
+  min-height: 2.7em;
+  font-size: 0.9375rem;
+  line-height: 1.35;
+}
+
+.sheet .replay-bar {
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.bottom .replay-bar {
+  position: sticky;
+  top: calc(-1 * var(--space-3));
+  z-index: 1;
+  margin-top: calc(-1 * var(--space-3));
+  padding: var(--space-3) 0 var(--space-2);
+  background: var(--surface);
+}
+
+.replay-log button {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  width: 100%;
+  min-height: var(--target);
+  padding: var(--space-1) 0;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9375rem;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+
+.replay-log button:hover {
+  background: var(--raised);
+}
+
+.replay-log__later {
+  color: var(--ink-soft);
+}
+
+.replay-log [data-now] button {
+  background: var(--mark-fill);
+  color: var(--ink);
+}
+
+.tree .button {
+  margin: 0 0 var(--space-2);
+}
+
 /* Motion */
 
 .sheet:not(.sheet--drag) {
@@ -1328,8 +1696,16 @@ select.top-bar__seat {
   .sheet:not(.sheet--drag) {
     transition: none;
   }
+
+  .spinner {
+    animation: none;
+  }
 }
 
 [data-motion='reduced'] .sheet {
   transition: none;
+}
+
+[data-motion='reduced'] .spinner {
+  animation: none;
 }

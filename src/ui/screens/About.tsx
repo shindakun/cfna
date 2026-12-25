@@ -83,16 +83,50 @@ export function About() {
         </ol>
         <p>There is no server and no account. Your games stay on this device.</p>
       </Section>
+      <Section title="How to move a unit">
+        <ol class="steps">
+          <li>Select a unit with a star on the map. Then press Move.</li>
+          <li>
+            The light hexes are in reach in this window. The number is the day of arrival. Tap the
+            target hex. Tap more hexes to go on from there.
+          </li>
+          <li>
+            Press Confirm, or tap the last hex again. You can also drag the path from the unit with
+            one finger.
+          </li>
+        </ol>
+        <p>
+          A move that is longer than the window continues in the next window. A unit with no move
+          holds its hex.
+        </p>
+      </Section>
       <Section title="Keys on the map">
         <dl class="facts">
           <dt>Arrow keys</dt>
-          <dd>Move the selected hex</dd>
+          <dd>Move the cursor</dd>
+          <dt>Shift and arrows</dt>
+          <dd>Move the map</dd>
           <dt>+ and -</dt>
           <dd>Zoom</dd>
           <dt>Enter</dt>
-          <dd>Select the next unit in the hex</dd>
-          <dt>U, F, M</dt>
-          <dd>Go to the unit, formation or mail panel</dd>
+          <dd>
+            Select the unit in the hex, or the next unit. In a move, add the hex. On the last hex,
+            confirm the move
+          </dd>
+          <dt>G</dt>
+          <dd>Start a move</dd>
+          <dt>Backspace</dt>
+          <dd>Take the last hex of the move back</dd>
+          <dt>Escape</dt>
+          <dd>Cancel the move, or the selection</dd>
+          <dt>P</dt>
+          <dd>Go to the posture list</dd>
+          <dt>A</dt>
+          <dd>Select all own units in the hex</dd>
+          <dt>N</dt>
+          <dd>Go to the next unit without orders</dd>
+          <dt>U, O, F, M</dt>
+          <dd>Go to the unit, orders, formation or mail panel</dd>
         </dl>
         <p>The keys work while the map has the focus. Press Tab to go to the map.</p>
       </Section>

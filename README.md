@@ -67,7 +67,9 @@ $env:TMP = 'Z:\tmp'
 - [Rules for contributors and agents](docs/AGENTS.md)
 - [Data sources and licences](docs/SOURCES.md)
 - Rules: [kernel](docs/rules/00-kernel.md), [map](docs/rules/01-map.md),
-  [mail](docs/rules/12-mail.md)
+  [units](docs/rules/02-units.md), [movement](docs/rules/03-movement.md),
+  [mail](docs/rules/12-mail.md), [map view](docs/rules/13-map-view.md),
+  [user interface](docs/rules/14-ui.md)
 
 ## Map build
 

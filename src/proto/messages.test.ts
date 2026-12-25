@@ -112,8 +112,11 @@ describe('message codec', () => {
   });
 
   it('round-trips a bundle and rejects a bundle in a bundle', () => {
-    const gameId = random(16);
-    const items = bodies.map((body) => signMessage(build(body), keys.privateKey).bytes);
+    const messages = bodies.map((body) => signMessage(build(body), keys.privateKey));
+    const { gameId } = messages.find(({ message }) => message.kind === 'JOIN')!.message;
+    const items = messages
+      .filter(({ message }) => message.kind !== 'INVITE')
+      .map(({ bytes }) => bytes);
     const bundle = encodeBundle(gameId, items);
     expect(isBundle(bundle)).toBe(true);
     expect(decodeBundle(bundle)).toEqual({ gameId, messages: items });
@@ -156,6 +159,16 @@ describe('local records', () => {
         },
       ],
     };
-    expect(decodeSnapshot(encodeSnapshot(snapshot))).toEqual(snapshot);
+    expect(decodeSnapshot(encodeSnapshot(snapshot))).toEqual({
+      ...snapshot,
+      over: false,
+      verified: new Uint8Array(0),
+    });
+    const full = { ...snapshot, over: true, verified: random(48) };
+    expect(decodeSnapshot(encodeSnapshot(full))).toEqual(full);
+    // Version 1 has no flags and no digests. The M2 build wrote it.
+    const old = encodeSnapshot(snapshot).slice(0, -2);
+    old[0] = 1;
+    expect(decodeSnapshot(old)).toMatchObject({ window: 1, over: false });
   });
 });

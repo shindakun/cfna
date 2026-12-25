@@ -22,6 +22,8 @@ const seat = (number: number, change: Partial<Seat> = {}): Seat => ({
 function model(seats: Seat[], change: Partial<GameModel> = {}): GameModel {
   return {
     outbox: [],
+    proxies: [],
+    reseats: [],
     ownSeats: seats.filter((item) => item.own).map((item) => item.seat),
     activeSeat: 0,
     hotSeat: false,
@@ -61,13 +63,24 @@ describe('the next step', () => {
     expect(nextAction(model(seats, { hotSeat: true, activeSeat: 2 }))).toMatchObject({ seat: 2 });
     expect(nextAction(model(seats, { hotSeat: true }))).toMatchObject({
       seat: 1,
-      label: 'Seal orders of seat 2',
+      label: 'Go to seat 2',
     });
+  });
+
+  it('asks the player to answer a request after the own orders', () => {
+    const proxies = [
+      { id: 'x', target: 1, mode: 'standing', author: 1, consentFrom: 0, agreed: false },
+    ] as GameModel['proxies'];
+    const sealed = seat(0, { commit: 'held', waitingFor: null });
+    expect(nextAction(model([seat(0), seat(1)], { proxies })).kind).toBe('seal');
+    expect(nextAction(model([sealed, seat(1)], { proxies })).kind).toBe('agree');
+    const agreed = [{ ...proxies[0]!, agreed: true }];
+    expect(nextAction(model([sealed, seat(1)], { proxies: agreed })).kind).toBe('wait');
   });
 
   it('asks for no orders after the scenario', () => {
     const view = { over: true } as GameModel['view'];
-    expect(nextAction(model([seat(0), seat(1)], { view }))).toMatchObject({ kind: 'wait' });
+    expect(nextAction(model([seat(0), seat(1)], { view }))).toMatchObject({ kind: 'end' });
   });
 });
 

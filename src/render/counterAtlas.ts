@@ -14,6 +14,7 @@ const KINDS: readonly UnitKind[] = [
   'headquarters',
   'air',
 ];
+/** A battery has the size mark of a company, so the two share their tiles. */
 const ECHELONS: readonly UnitEchelon[] = [
   'company',
   'battalion',
@@ -21,10 +22,11 @@ const ECHELONS: readonly UnitEchelon[] = [
   'brigade',
   'division',
   'corps',
+  'army',
 ];
 
 export const SYMBOL_COLUMNS = 8;
-export const SYMBOL_ROWS = 8;
+export const SYMBOL_ROWS = 9;
 const TILE = 128;
 /** The symbol box inside a tile. */
 const BOX = { x: 13, y: 41, w: 102, h: 68 } as const;
@@ -120,7 +122,7 @@ function drawKind(g: CanvasRenderingContext2D, kind: UnitKind): void {
 
 function drawEchelon(g: CanvasRenderingContext2D, echelon: UnitEchelon): void {
   const bars = { company: 1, battalion: 2, regiment: 3 } as const;
-  const crosses = { brigade: 1, division: 2, corps: 3 } as const;
+  const crosses = { brigade: 1, division: 2, corps: 3, army: 4 } as const;
   const cx = TILE / 2;
   const top = 8;
   const bottom = 31;

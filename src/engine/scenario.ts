@@ -1,6 +1,8 @@
 /** Scenario definition and game creation. See docs/rules/00-kernel.md section 8. */
 import { type Offset, hexCount, hexIndex } from './hex';
-import { type MapRef, mapRef } from './map';
+import { type MapRef, Terrain, findMap, mapRef } from './map';
+import { canStandIn } from './marchTable';
+import { observe } from './spotting';
 import {
   type Command,
   type CommandFunction,
@@ -9,6 +11,7 @@ import {
   type Formation,
   type FormationId,
   type GameState,
+  type Mobility,
   MAX_SEATS,
   MIN_SEATS,
   type Nation,
@@ -19,9 +22,11 @@ import {
   SIDES,
   type Side,
   type Unit,
+  type UnitCondition,
   type UnitId,
   type UnitKind,
 } from './types';
+import { STACK_LIMIT, defaultCondition, stackPoints } from './units';
 import { RULES_VERSION } from './version';
 
 export interface ScenarioFormation {
@@ -47,6 +52,19 @@ export interface ScenarioUnit {
   readonly hex: Offset | null;
   /** The default is Hold. */
   readonly posture?: Posture;
+  /** The default is the class of the kind. */
+  readonly mobility?: Mobility;
+  /** 0 to 100. The defaults are strength 100, cohesion 100 and fatigue 0. */
+  readonly strength?: number;
+  readonly cohesion?: number;
+  readonly fatigue?: number;
+}
+
+/** A box of hexes. Each pair holds the first and the last number. */
+export interface ControlBox {
+  readonly side: Side;
+  readonly cols: readonly [number, number];
+  readonly rows: readonly [number, number];
 }
 
 /** A set of formations, single units and functions that one seat holds. */
@@ -79,6 +97,8 @@ export interface Scenario {
   readonly commands: readonly ScenarioCommand[];
   /** One seat list for each seat count that the scenario supports. The index is the seat id. */
   readonly seatLists: readonly (readonly ScenarioSeat[])[];
+  /** Land in these boxes belongs to a side at the start. A later box wins over an earlier one. */
+  readonly controlBoxes?: readonly ControlBox[];
   /** Hexes that a side controls at the start. Each unit also controls its own hex. */
   readonly control: readonly { readonly side: Side; readonly hexes: readonly Offset[] }[];
 }
@@ -116,6 +136,7 @@ function byId<T extends { readonly id: number }>(
   return map;
 }
 
+/** Builds the first state. Call registerMap with the map of the scenario first. */
 export function createGame(scenario: Scenario, options: GameOptions): GameState {
   const { startDay, endDay } = scenario;
   check(
@@ -167,16 +188,33 @@ export function createGame(scenario: Scenario, options: GameOptions): GameState 
     formations.set(id, { id, name, side, nation, echelon, parent, headquarters, owner });
   }
 
-  const control = new Uint8Array(hexCount(scenario.map));
+  const map = findMap(scenario.map);
+  const control = new Uint8Array(hexCount(map));
+  for (const { side, cols, rows } of scenario.controlBoxes ?? []) {
+    for (let row = rows[0]; row <= rows[1]; row++) {
+      for (let col = cols[0]; col <= cols[1]; col++) {
+        const hex = hexIndex(map, { col, row });
+        if (map.terrain[hex] !== Terrain.Sea) control[hex] = side;
+      }
+    }
+  }
   for (const area of scenario.control) {
     for (const hex of area.hexes) control[hexIndex(scenario.map, hex)] = area.side;
   }
   const units = new Map<UnitId, Unit>();
+  const conditions = new Map<UnitId, UnitCondition>();
+  const stacks = new Map<number, number>();
   const holders = new Map<number, Side>();
   for (const [id, data] of unitData) {
     const formation = formations.get(data.formation)!;
     const hex = data.hex === null ? OFF_MAP : hexIndex(scenario.map, data.hex);
+    const condition = startCondition(data);
+    conditions.set(id, condition);
     if (hex !== OFF_MAP) {
+      check(canStandIn(map, condition.mobility, hex), `Unit ${id} cannot be in hex ${hex}.`);
+      const stack = (stacks.get(hex) ?? 0) + stackPoints(data);
+      check(stack <= STACK_LIMIT, `Hex ${hex} holds more than ${STACK_LIMIT} stacking points.`);
+      stacks.set(hex, stack);
       check((holders.get(hex) ?? formation.side) === formation.side, `Two sides hold hex ${hex}.`);
       holders.set(hex, formation.side);
       control[hex] = formation.side;
@@ -202,7 +240,7 @@ export function createGame(scenario: Scenario, options: GameOptions): GameState 
     commands.set(id, { id, name, side, seat, functions: [...functions].sort((a, b) => a - b) });
   }
 
-  return {
+  const state: GameState = {
     rulesVersion: RULES_VERSION,
     scenarioId: scenario.id,
     map: mapRef(scenario.map),
@@ -222,6 +260,26 @@ export function createGame(scenario: Scenario, options: GameOptions): GameState 
     units,
     control,
     standing: [],
+    conditions,
+    marchMinutes: new Map(),
+    sightings: new Map(),
+  };
+  observe(state, map, startDay);
+  return state;
+}
+
+function startCondition(unit: ScenarioUnit): UnitCondition {
+  const base = defaultCondition(unit.kind);
+  const percent = (value: number, name: string): number => {
+    const isPercent = Number.isInteger(value) && value >= 0 && value <= 100;
+    check(isPercent, `Unit ${unit.id}: ${name} must be an integer from 0 to 100.`);
+    return value;
+  };
+  return {
+    mobility: unit.mobility ?? base.mobility,
+    strength: percent(unit.strength ?? base.strength, 'strength'),
+    cohesion: percent(unit.cohesion ?? base.cohesion, 'cohesion'),
+    fatigue: percent(unit.fatigue ?? base.fatigue, 'fatigue'),
   };
 }
 

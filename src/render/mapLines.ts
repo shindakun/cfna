@@ -9,7 +9,7 @@ import {
   neighbourIndex,
 } from '../engine/index';
 import { type Point, directionVector, hexCorner, hexToWorld } from './geometry';
-import { RibbonBuilder, curve, middle } from './ribbon';
+import { RibbonBuilder, type RibbonSample, curve, middle } from './ribbon';
 import { LayerOrder, type SharedUniforms, createLayerMaterial, createLayerMesh } from './uniforms';
 
 const Style = { River: 0, Canal: 1, Escarpment: 2, PlainEscarpment: 3, Rail: 4, Road: 5, Track: 6 };
@@ -101,6 +101,7 @@ void main() {
 }`;
 
 interface Edge {
+  readonly ends: readonly [Point, Point];
   readonly middle: Point;
   /** Unit vector to the low side. Null when the data does not show which side is low. */
   readonly low: Point | null;
@@ -153,7 +154,7 @@ export function cornerGraph(
       const side = layer === 'escarpment' ? lowSide(map, index, direction) : 0;
       const to = directionVector(direction);
       const low = side === 0 ? null : { x: to.x * side, y: to.y * side };
-      const edge = { middle: middle(a, b), low };
+      const edge: Edge = { ends: [a, b], middle: middle(a, b), low };
       for (const at of [a, b]) {
         const key = cornerKey(at);
         const corner = corners.get(key);
@@ -189,13 +190,92 @@ function canalCorners(corners: Map<string, Corner>, ends: readonly Point[]): Set
   return new Set();
 }
 
+/** Passes of the smoothing filter, and the largest distance from the hexside in hex widths. */
+const RIVER_SMOOTH = { passes: 4, reach: 0.3 } as const;
+const CANAL_SMOOTH = { passes: 40, reach: 0.55 } as const;
+
+/** Lines of corners from one end or junction to the next. A closed line has its start two times. */
+export function watercourseChains(corners: ReadonlyMap<string, Corner>): string[][] {
+  const seen = new Set<Edge>();
+  const walk = (start: string, first: Edge): string[] => {
+    const chain = [start];
+    let edge: Edge | undefined = first;
+    while (edge) {
+      seen.add(edge);
+      const [a, b] = edge.ends.map(cornerKey) as [string, string];
+      const next: string = a === chain.at(-1) ? b : a;
+      chain.push(next);
+      const { edges } = corners.get(next)!;
+      edge = edges.length === 2 ? edges.find((other) => !seen.has(other)) : undefined;
+    }
+    return chain;
+  };
+  const chains: string[][] = [];
+  const visit = (isStart: (corner: Corner) => boolean) => {
+    for (const [key, corner] of corners) {
+      if (!isStart(corner)) continue;
+      for (const edge of corner.edges) if (!seen.has(edge)) chains.push(walk(key, edge));
+    }
+  };
+  visit((corner) => corner.edges.length !== 2);
+  // Only closed lines remain.
+  visit(() => true);
+  return chains;
+}
+
+/**
+ * Makes a hexside line smooth. The two ends stay. Each point stays inside `reach` of its place on
+ * the hexsides, so the line still shows which hexsides it follows.
+ */
+export function smoothLine(
+  points: readonly Point[],
+  { passes, reach }: { readonly passes: number; readonly reach: number },
+): Point[] {
+  // The middle of a hexside is on the smooth line already, so it takes part.
+  const base = points.flatMap((p, i) => (i === 0 ? [p] : [middle(points[i - 1]!, p), p]));
+  let line = base;
+  for (let pass = 0; pass < passes; pass++) {
+    line = line.map((p, i) => {
+      const a = line[i - 1];
+      const b = line[i + 1];
+      if (!a || !b) return p;
+      const x = (a.x + 2 * p.x + b.x) / 4;
+      const y = (a.y + 2 * p.y + b.y) / 4;
+      const home = base[i]!;
+      const distance = Math.hypot(x - home.x, y - home.y);
+      const pull = distance > reach ? reach / distance : 1;
+      return { x: home.x + (x - home.x) * pull, y: home.y + (y - home.y) * pull };
+    });
+  }
+  return line;
+}
+
+function addWatercourses(
+  builder: RibbonBuilder,
+  corners: Map<string, Corner>,
+  canal: ReadonlySet<string>,
+): void {
+  for (const chain of watercourseChains(corners)) {
+    const isCanal = chain.every((key) => canal.has(key));
+    const points = chain.map((key) => corners.get(key)!.at);
+    const line = smoothLine(points, isCanal ? CANAL_SMOOTH : RIVER_SMOOTH);
+    const samples = line.map((p, i): RibbonSample => {
+      const a = line[i - 1] ?? p;
+      const b = line[i + 1] ?? p;
+      const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      return { ...p, nx: -(b.y - a.y) / length, ny: (b.x - a.x) / length, phase: i / 2, extra: 0 };
+    });
+    builder.add(samples, isCanal ? Style.Canal : Style.River);
+  }
+}
+
 function addHexsideLines(
   builder: RibbonBuilder,
   corners: Map<string, Corner>,
-  styleOf: (key: string, edge: Edge) => number,
+  styleOf: (edge: Edge) => number,
   teeth: number,
 ): void {
-  for (const [key, { at, edges }] of corners) {
+  for (const { at, edges } of corners.values()) {
     const [first, second] = edges;
     // Two hexsides make one smooth curve. Other counts make straight lines to the corner.
     const parts =
@@ -214,7 +294,7 @@ function addHexsideLines(
       const turn = edge.low && mid.nx * edge.low.x + mid.ny * edge.low.y < 0 ? -1 : 1;
       builder.add(
         samples.map((s) => ({ ...s, nx: s.nx * turn, ny: s.ny * turn })),
-        styleOf(key, edge),
+        styleOf(edge),
       );
     }
   }
@@ -274,11 +354,11 @@ export function buildMapLines(map: TheatreMap, canalEnds: readonly Point[]): Rib
   const builder = new RibbonBuilder();
   const water = cornerGraph(map, 'watercourse');
   const canal = canalCorners(water, canalEnds);
-  addHexsideLines(builder, water, (key) => (canal.has(key) ? Style.Canal : Style.River), 1);
+  addWatercourses(builder, water, canal);
   addHexsideLines(
     builder,
     cornerGraph(map, 'escarpment'),
-    (_, edge) => (edge.low ? Style.Escarpment : Style.PlainEscarpment),
+    (edge) => (edge.low ? Style.Escarpment : Style.PlainEscarpment),
     TEETH,
   );
   addTransport(builder, map, 'track', Style.Track, TRACK_DASHES);
@@ -293,6 +373,9 @@ export function createMapLines(
   shared: SharedUniforms,
 ): Mesh<BufferGeometry, ShaderMaterial> {
   const geometry = buildMapLines(map, canalEnds).build();
-  const material = createLayerMaterial(shared, {}, VERTEX, FRAGMENT);
-  return createLayerMesh(geometry, material, LayerOrder.Lines);
+  return createLayerMesh(geometry, createLineMaterial(shared), LayerOrder.Lines);
+}
+
+export function createLineMaterial(shared: SharedUniforms): ShaderMaterial {
+  return createLayerMaterial(shared, {}, VERTEX, FRAGMENT);
 }

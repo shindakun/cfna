@@ -49,7 +49,11 @@ const readView = (page: Page) =>
   page.evaluate(() => (window as unknown as LabWindow).lab.view.getView());
 const readPicks = (page: Page) => page.evaluate(() => (window as unknown as LabWindow).lab.picks);
 const screenOf = (page: Page, hex: { col: number; row: number }): Promise<Point> =>
-  page.evaluate((h) => (window as unknown as LabWindow).lab.view.hexToScreen(h), hex);
+  page.evaluate((h) => {
+    const at = (window as unknown as LabWindow).lab.view.hexToScreen(h);
+    if (!at) throw new Error('The hex is not on the screen.');
+    return at;
+  }, hex);
 
 /** Sends touch events. The browser makes the pointer events from them. */
 async function touch(page: Page, steps: readonly (readonly Point[])[]): Promise<void> {
@@ -181,15 +185,354 @@ test('the right button reports a context event and no pick', async ({ page }) =>
   expect(picks).toHaveLength(0);
 });
 
-test('the keyboard moves and zooms the map', async ({ page }) => {
+test('Shift and an arrow key pan the map, and plus zooms', async ({ page }) => {
   const before = await readView(page);
   await page.locator('canvas').focus();
-  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
   await expect
     .poll(async () => (await readView(page)).centerCol)
     .toBeGreaterThan(before.centerCol + 2);
   await page.keyboard.press('+');
   await expect.poll(async () => (await readView(page)).pixelsPerHex).toBeGreaterThan(50);
+  expect(await page.evaluate(() => (window as unknown as LabWindow).lab.cursors)).toEqual([]);
+});
+
+test('the keyboard cursor moves, picks, and asks for the context menu', async ({ page }) => {
+  const read = () =>
+    page.evaluate(() => {
+      const { cursors, picks, contexts, view } = (window as unknown as LabWindow).lab;
+      return { cursors, picks, contexts, shown: view.cursorHex, view: view.getView() };
+    });
+  await page.locator('canvas').focus();
+  const { view } = await read();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  const target = { col: TOBRUK.col + 1, row: TOBRUK.row + 1 };
+  const moved = await read();
+  expect(moved.cursors).toEqual([{ col: TOBRUK.col + 1, row: TOBRUK.row }, target]);
+  expect(moved.shown).toEqual(target);
+  // The cursor is in the middle of the screen, so the map does not move.
+  expect(moved.view).toEqual(view);
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Shift+F10');
+  await page.keyboard.press('ContextMenu');
+  const used = await read();
+  expect(used.picks.map((pick) => pick.hex)).toEqual([target, target]);
+  expect(used.contexts.map((pick) => pick.hex)).toEqual([target, target]);
+
+  // At the edge the map follows the cursor.
+  for (let i = 0; i < 25; i++) await page.keyboard.press('ArrowLeft');
+  const far = await read();
+  expect(far.shown).toEqual({ col: target.col - 25, row: target.row });
+  expect(far.view.centerCol).toBeLessThan(view.centerCol);
+  const at = await screenOf(page, far.shown!);
+  expect(at.x).toBeGreaterThan(40);
+  // The cursor goes away with the focus.
+  await page.evaluate(() => document.querySelector('canvas')!.blur());
+  expect((await read()).shown).toBeNull();
+});
+
+test('the map leaves a key alone when the app used it', async ({ page }) => {
+  await page.evaluate(() => {
+    document.addEventListener('keydown', (event) => event.preventDefault(), { capture: true });
+  });
+  await page.locator('canvas').focus();
+  const before = await readView(page);
+  for (const key of ['ArrowRight', 'Shift+ArrowRight', '+', 'Enter'])
+    await page.keyboard.press(key);
+  await page.waitForTimeout(400);
+  expect(await readView(page)).toEqual(before);
+  expect(await page.evaluate(() => (window as unknown as LabWindow).lab.cursors)).toEqual([]);
+  expect(await readPicks(page)).toHaveLength(0);
+});
+
+test('a hex goes to the screen and back', async ({ page }) => {
+  for (const px of [6, 40, 90]) {
+    await setView(page, TOBRUK, px, 0);
+    const wrong = await page.evaluate(() => {
+      const { view } = (window as unknown as LabWindow).lab;
+      const { centerCol, centerRow } = view.getView();
+      const bad: unknown[] = [];
+      for (let col = Math.round(centerCol) - 1; col <= centerCol + 1; col++) {
+        for (let row = Math.round(centerRow) - 2; row <= centerRow + 2; row++) {
+          const at = view.hexToScreen({ col, row });
+          const back = at && view.hexAt(at);
+          if (back?.col !== col || back.row !== row) bad.push({ col, row, at, back });
+        }
+      }
+      return bad;
+    });
+    expect(wrong).toEqual([]);
+  }
+  const outside = await page.evaluate(() =>
+    (window as unknown as LabWindow).lab.view.hexToScreen({ col: 20, row: 20 }),
+  );
+  expect(outside).toBeNull();
+});
+
+test('fitHexes shows all hexes', async ({ page }) => {
+  const hexes = [
+    { col: 120, row: 60 },
+    { col: 160, row: 88 },
+    { col: 140, row: 70 },
+  ];
+  await page.evaluate((h) => (window as unknown as LabWindow).lab.view.fitHexes(h), hexes);
+  const size = page.viewportSize()!;
+  for (const hex of hexes) {
+    const at = await screenOf(page, hex);
+    expect(Math.min(at.x, size.width - at.x)).toBeGreaterThan(30);
+    expect(Math.min(at.y, size.height - at.y)).toBeGreaterThan(30);
+  }
+  const fitted = await readView(page);
+  await page.evaluate(() => (window as unknown as LabWindow).lab.view.fitHexes([]));
+  expect(await readView(page)).toEqual(fitted);
+});
+
+/** Puts three units on the map. Two of them stand in one hex. */
+async function threeUnits(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const unit = (id: number, col: number) =>
+      ({
+        id,
+        hex: { col, row: 80 },
+        kind: 'infantry',
+        echelon: 'battalion',
+        nation: 'uk',
+        relation: 'own-seat',
+        label: `${id} Bn`,
+        strength: 80,
+        formation: id,
+        formationLabel: `${id} Inf`,
+      }) as const;
+    (window as unknown as LabWindow).lab.view.setUnits([unit(1, 141), unit(2, 141), unit(3, 143)]);
+  });
+}
+
+test('moveUnits moves counters and resolves at the end', async ({ page }) => {
+  for (const px of [12, 40, 90]) {
+    await setView(page, { col: 141, row: 79 }, px, 0);
+    await threeUnits(page);
+    const result = await page.evaluate(async () => {
+      const { view } = (window as unknown as LabWindow).lab;
+      const frames = view.stats().frames;
+      const start = performance.now();
+      const moves = [
+        { id: 1, to: { col: 145, row: 82 } },
+        { id: 99, to: { col: 1, row: 1 } },
+      ];
+      await view.moveUnits(moves, 300);
+      const time = performance.now() - start;
+      // A new move stops the old one, and the old promise resolves.
+      const first = view.moveUnits([{ id: 2, to: { col: 139, row: 78 } }], 60_000);
+      const second = view.moveUnits([{ id: 3, to: { col: 140, row: 82 } }], 0);
+      await Promise.all([first, second]);
+      return { time, frames: view.stats().frames - frames };
+    });
+    expect(result.time).toBeGreaterThan(280);
+    expect(result.frames).toBeGreaterThan(5);
+    if (px !== 40) continue;
+    for (const [id, hex] of [
+      [1, { col: 145, row: 82 }],
+      [2, { col: 139, row: 78 }],
+      [3, { col: 140, row: 82 }],
+    ] as const) {
+      const at = await screenOf(page, hex);
+      await page.mouse.click(at.x, at.y);
+      expect((await readPicks(page)).at(-1)).toEqual({ hex, units: [id] });
+      await page.waitForTimeout(350);
+    }
+  }
+});
+
+test('reduced motion makes the counters jump', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await threeUnits(page);
+  const time = await page.evaluate(async () => {
+    const start = performance.now();
+    const { view } = (window as unknown as LabWindow).lab;
+    await view.moveUnits([{ id: 1, to: { col: 145, row: 82 } }], 5000);
+    return performance.now() - start;
+  });
+  expect(time).toBeLessThan(1000);
+});
+
+test('a flash shows for one second and then costs no frames', async ({ page }) => {
+  const at = await screenOf(page, { col: 142, row: 80 });
+  const pixel = () =>
+    page.evaluate((p) => (window as unknown as LabWindow).lab.view.readPixel(p), {
+      x: at.x + 9,
+      y: at.y - 6,
+    });
+  const before = await pixel();
+  await page.evaluate(async () => {
+    const { view } = (window as unknown as LabWindow).lab;
+    view.flash({ col: 142, row: 80 }, 'stop');
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  });
+  expect(await pixel()).not.toEqual(before);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as LabWindow).lab.view.stats().flashes))
+    .toBe(0);
+  await page.waitForTimeout(200);
+  expect(await pixel()).toEqual(before);
+});
+
+test('the view reports the first frame one time for each map', async ({ page }) => {
+  const count = () => page.evaluate(() => (window as unknown as LabWindow).lab.readyCount());
+  expect(await count()).toBe(1);
+  await page.evaluate(async () => {
+    const { view } = (window as unknown as LabWindow).lab;
+    const [bin, json] = await Promise.all([
+      fetch('map/theatre.bin').then((r) => r.arrayBuffer()),
+      fetch('map/theatre.json').then((r) => r.json() as Promise<unknown>),
+    ]);
+    view.setMap({ bin: new Uint8Array(bin), json });
+  });
+  await expect.poll(count).toBe(2);
+});
+
+test('the first frame uses the shaders that the view compiled before', async ({ page }) => {
+  // The view has eight shader programs. One more means that a frame waited for the compiler.
+  await setView(page, TOBRUK, 12, 300);
+  await page.evaluate(() => {
+    const { lab } = window as unknown as LabWindow;
+    lab.setDemo(true);
+    lab.view.setSelection([1], { col: 141, row: 76 });
+    lab.view.flash({ col: 141, row: 76 }, 'contact');
+    lab.view.drawAndWait();
+  });
+  const programs = await page.evaluate(
+    () => (window as unknown as LabWindow).lab.view.stats().programs,
+  );
+  expect(programs).toBe(8);
+});
+
+test('the first view shows the side of the player on a phone', async ({ page }) => {
+  await page.goto(`${LAB}&first`);
+  await expect(page.locator('canvas[data-ready]')).toBeVisible({ timeout: 20_000 });
+  await page.evaluate(() => (window as unknown as LabWindow).lab.setCount(300));
+  const { pixelsPerHex } = await readView(page);
+  if (page.viewportSize()!.width < 720) expect(pixelsPerHex).toBeGreaterThan(7);
+  else expect(pixelsPerHex).toBeCloseTo(5.56, 1);
+  // The synthetic side of the player is east of column 136.
+  expect((await readView(page)).centerCol).toBeGreaterThan(110);
+});
+
+test('a browser with no WebGL gives a plain error', async ({ page }) => {
+  const error = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.getContext = () => null;
+    try {
+      (window as unknown as LabWindow).lab.createMapView(canvas, {});
+    } catch (caught) {
+      const { name, message, code } = caught as Error & { code: string };
+      return { name, message, code };
+    }
+    return null;
+  });
+  expect(error).toMatchObject({ name: 'MapViewError', code: 'webgl-unavailable' });
+  expect(error!.message).toContain('hardware acceleration');
+  // three.js writes its own line to the console.
+  const errors = errorsOf.get(page)!;
+  expect(errors.splice(0)).toEqual([expect.stringContaining('Error creating WebGL context')]);
+});
+
+test('the store keeps a game in the IndexedDB of the browser', async ({ page }) => {
+  const bytes = (seed: number, length: number) =>
+    Array.from({ length }, (_, i) => (seed * 31 + i * 7) % 256);
+  const saved = {
+    id: 'ab'.repeat(16),
+    secrets: bytes(1, 40),
+    messages: [
+      { id: '01'.repeat(32), bytes: bytes(2, 300) },
+      { id: `${'01'.repeat(32)}:${'cd'.repeat(16)}`, bytes: bytes(3, 300) },
+    ],
+    snapshot: bytes(4, 100_000),
+  };
+  const read = () =>
+    page.evaluate(async (id) => {
+      const { store } = (window as unknown as LabWindow).lab;
+      const db = await store.open('e2e');
+      const game = await db.load(id);
+      const latest = await db.latestSnapshot(id);
+      db.close();
+      return (
+        game && {
+          name: game.game.name,
+          secrets: [...game.game.secrets],
+          messages: game.messages.map((m) => ({ id: m.id, bytes: [...m.bytes] })),
+          snapshot: latest && { window: latest.window, bytes: [...latest.bytes] },
+        }
+      );
+    }, saved.id);
+  const expected = {
+    name: 'Tobruk by mail',
+    secrets: saved.secrets,
+    messages: saved.messages,
+    snapshot: { window: 3, bytes: saved.snapshot },
+  };
+
+  await page.evaluate(async ({ id, secrets, messages, snapshot }) => {
+    const db = await (window as unknown as LabWindow).lab.store.open('e2e');
+    await db.save({
+      game: {
+        gameId: id,
+        name: 'Tobruk by mail',
+        rulesVersion: 2,
+        updatedAt: 5,
+        secrets: Uint8Array.from(secrets),
+      },
+      messages: messages.map((m) => ({ id: m.id, bytes: Uint8Array.from(m.bytes) })),
+      snapshot: { window: 3, bytes: Uint8Array.from(snapshot) },
+    });
+    db.close();
+  }, saved);
+  await page.reload();
+  await expect(page.locator('canvas[data-ready]')).toBeVisible({ timeout: 20_000 });
+  expect(await read()).toEqual(expected);
+
+  // Export, delete, import.
+  const gone = await page.evaluate(async (id) => {
+    const { store } = (window as unknown as LabWindow).lab;
+    const db = await store.open('e2e');
+    const file = await store.exportSave(db, id);
+    const refusal = await store.importSave(db, file).catch((error: Error) => error.name);
+    await db.deleteGame(id);
+    const after = await db.load(id);
+    await store.importSave(db, file);
+    db.close();
+    return { refusal, after };
+  }, saved.id);
+  expect(gone).toEqual({ refusal: 'GameExistsError', after: null });
+  expect(await read()).toEqual(expected);
+
+  // A newer build in a second tab upgrades the database. This build closes its connection.
+  const upgrade = await page.evaluate(async (id) => {
+    const { store } = (window as unknown as LabWindow).lab;
+    const db = await store.open('e2e');
+    const request = indexedDB.open('e2e', 2);
+    const newer = await new Promise<IDBDatabase>((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(new Error('The upgrade failed.'));
+      request.onblocked = () => reject(new Error('The old connection stayed open.'));
+    });
+    const count = await new Promise<number>((resolve) => {
+      const all = newer.transaction('messages').objectStore('messages').count();
+      all.onsuccess = () => resolve(all.result);
+    });
+    newer.close();
+    const old = await db.load(id).then(
+      () => 'still open',
+      (error: Error) => error.name,
+    );
+    const again = await store.open('e2e').then(
+      () => 'opened',
+      (error: Error) => error.name,
+    );
+    return { count, old, again };
+  }, saved.id);
+  expect(upgrade).toEqual({ count: 2, old: 'InvalidStateError', again: 'StoreVersionError' });
 });
 
 test('no frame runs while nothing changes', async ({ page }) => {

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { Side, createGame, viewFor } from '../engine/index';
-import { allScenarios } from './rulesPort';
+import { Echelon, Nation, Side, UnitKind, createGame, viewFor } from '../engine/index';
+import { TEST_SCENARIO, allScenarios } from './rulesPort';
 import { buildSprites, shortLabel } from './sprites';
 
-const state = createGame(allScenarios()[0]!, { seatCount: 3 });
+const state = createGame(
+  allScenarios().find((item) => item.id === TEST_SCENARIO)!,
+  { seatCount: 3 },
+);
 
 describe('the counters', () => {
   it('marks the units of the own seat and of the same side', () => {
@@ -28,6 +31,7 @@ describe('the counters', () => {
       label: 'ASA',
       strength: 100,
       formation: 3,
+      formationLabel: 'ASD',
     });
   });
 
@@ -40,14 +44,28 @@ describe('the counters', () => {
   it('shows a known enemy unit with no more data than the contact has', () => {
     const view = {
       ...viewFor(state, Side.Axis),
-      enemyContacts: [{ unit: 103, hex: 25, day: 2 }],
+      enemyContacts: [
+        {
+          unit: 103,
+          hex: 25,
+          day: 2,
+          kind: UnitKind.Armour,
+          nation: Nation.Commonwealth,
+          echelon: Echelon.Battalion,
+          identified: false,
+          current: true,
+        },
+      ],
     };
     const enemy = buildSprites(view, state.map, 0).filter((sprite) => sprite.relation === 'enemy');
-    expect(enemy).toMatchObject([{ id: 103, hex: { col: 5, row: 1 }, label: '?' }]);
+    expect(enemy).toMatchObject([
+      { id: 103, hex: { col: 5, row: 1 }, kind: 'armour', nation: 'uk', label: '?', formation: 0 },
+    ]);
   });
 
   it('makes a short label', () => {
     expect(shortLabel('2 RTR')).toBe('2 RTR');
+    expect(shortLabel('1st Axis Infantry Battalion (test)')).toBe('1st AIB');
     expect(shortLabel('62 Infantry Regiment')).toBe('62 IR');
     expect(shortLabel('Axis Army Headquarters')).toBe('AAH');
   });

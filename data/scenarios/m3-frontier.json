@@ -1,0 +1,493 @@
+{
+  "format": 1,
+  "id": "m3-frontier",
+  "name": "Frontier (test scenario)",
+  "map": {
+    "sha256": "9a41a0a2b7731f3de838506d3b241fc2d19993741c32fb1e885036ee4163659d",
+    "cols": 227,
+    "rows": 129
+  },
+  "start": "1940-09-09",
+  "weeks": 8,
+  "formations": [
+    {
+      "id": 1,
+      "name": "Axis Corps (test)",
+      "side": "axis",
+      "nation": "italy",
+      "echelon": "corps",
+      "parent": 0,
+      "headquarters": 1
+    },
+    {
+      "id": 2,
+      "name": "1st Axis Division (test)",
+      "side": "axis",
+      "nation": "italy",
+      "echelon": "division",
+      "parent": 1,
+      "headquarters": 2
+    },
+    {
+      "id": 3,
+      "name": "2nd Axis Division (test)",
+      "side": "axis",
+      "nation": "italy",
+      "echelon": "division",
+      "parent": 1,
+      "headquarters": 7
+    },
+    {
+      "id": 4,
+      "name": "Axis Armoured Brigade (test)",
+      "side": "axis",
+      "nation": "germany",
+      "echelon": "brigade",
+      "parent": 1,
+      "headquarters": 11
+    },
+    {
+      "id": 101,
+      "name": "Allied Corps (test)",
+      "side": "allies",
+      "nation": "commonwealth",
+      "echelon": "corps",
+      "parent": 0,
+      "headquarters": 101
+    },
+    {
+      "id": 102,
+      "name": "1st Allied Division (test)",
+      "side": "allies",
+      "nation": "commonwealth",
+      "echelon": "division",
+      "parent": 101,
+      "headquarters": 102
+    },
+    {
+      "id": 103,
+      "name": "2nd Allied Division (test)",
+      "side": "allies",
+      "nation": "commonwealth",
+      "echelon": "division",
+      "parent": 101,
+      "headquarters": 107
+    },
+    {
+      "id": 104,
+      "name": "Allied Armoured Brigade (test)",
+      "side": "allies",
+      "nation": "commonwealth",
+      "echelon": "brigade",
+      "parent": 101,
+      "headquarters": 111
+    }
+  ],
+  "units": [
+    {
+      "id": 1,
+      "name": "Axis Corps Headquarters (test)",
+      "kind": "headquarters",
+      "echelon": "company",
+      "formation": 1,
+      "hex": [147, 79]
+    },
+    {
+      "id": 2,
+      "name": "1st Axis Division Headquarters (test)",
+      "kind": "headquarters",
+      "echelon": "company",
+      "formation": 2,
+      "hex": [152, 80]
+    },
+    {
+      "id": 3,
+      "name": "1st Axis Infantry Battalion (test)",
+      "kind": "infantry",
+      "echelon": "battalion",
+      "formation": 2,
+      "hex": [152, 80]
+    },
+    {
+      "id": 4,
+      "name": "2nd Axis Infantry Battalion (test)",
+      "kind": "infantry",
+      "echelon": "battalion",
+      "formation": 2,
+      "hex": [151, 82]
+    },
+    {
+      "id": 5,
+      "name": "3rd Axis Infantry Battalion (test)",
+      "kind": "infantry",
+      "echelon": "battalion",
+      "formation": 2,
+      "hex": [151, 82]
+    },
+    {
+      "id": 6,
+      "name": "1st Axis Artillery Battalion (test)",
+      "kind": "artillery",
+      "echelon": "battalion",
+      "formation": 2,
+      "hex": [152, 80]
+    },
+    {
+      "id": 7,
+      "name": "2nd Axis Division Headquarters (test)",
+      "kind": "headquarters",
+      "echelon": "company",
+      "formation": 3,
+      "hex": [149, 85]
+    },
+    {
+      "id": 8,
+      "name": "4th Axis Infantry Battalion (test)",
+      "kind": "infantry",
+      "echelon": "battalion",
+      "formation": 3,
+      "hex": [149, 85]
+    },
+    {
+      "id": 9,
+      "name": "5th Axis Infantry Battalion (test)",
+      "kind": "infantry",
+      "echelon": "battalion",
+      "formation": 3,
+      "hex": [150, 91],
+      "mobility": "motorised"
+    },
+    {
+      "id": 10,
+      "name": "1st Axis Anti-Tank Battalion (test)",
+      "kind": "antiTank",
+      "echelon": "battalion",
+      "formation": 3,
+      "hex": [149, 85]
+    },
+    {
+      "id": 11,
+      "name": "Axis Armoured Brigade Headquarters (test)",
+      "kind": "headquarters",
+      "echelon": "company",
+      "formation": 4,
+      "hex": [147, 79]
+    },
+    {
+      "id": 12,
+      "name": "1st Axis Tank Battalion (test)",
+      "kind": "armour",
+      "echelon": "battalion",
+      "formation": 4,
+      "hex": [147, 79]
+    },
+    {
+      "id": 13,
+      "name": "2nd Axis Tank Battalion (test)",
+      "kind": "armour",
+      "echelon": "battalion",
+      "formation": 4,
+      "hex": [147, 79]
+    },
+    {
+      "id": 14,
+      "name": "1st Axis Reconnaissance Battalion (test)",
+      "kind": "reconnaissance",
+      "echelon": "battalion",
+      "formation": 4,
+      "hex": [149, 85],
+      "posture": "screen"
+    },
+    {
+      "id": 15,
+      "name": "1st Axis Supply Column (test)",
+      "kind": "supply",
+      "echelon": "battalion",
+      "formation": 1,
+      "hex": [141, 76]
+    },
+    {
+      "id": 101,
+      "name": "Allied Corps Headquarters (test)",
+      "kind": "headquarters",
+      "echelon": "company",
+      "formation": 101,
+      "hex": [171, 85]
+    },
+    {
+      "id": 102,
+      "name": "1st Allied Division Headquarters (test)",
+      "kind": "headquarters",
+      "echelon": "company",
+      "formation": 102,
+      "hex": [160, 82]
+    },
+    {
+      "id": 103,
+      "name": "1st Allied Infantry Battalion (test)",
+      "kind": "infantry",
+      "echelon": "battalion",
+      "formation": 102,
+      "hex": [160, 82]
+    },
+    {
+      "id": 104,
+      "name": "2nd Allied Infantry Battalion (test)",
+      "kind": "infantry",
+      "echelon": "battalion",
+      "formation": 102,
+      "hex": [155, 83]
+    },
+    {
+      "id": 105,
+      "name": "3rd Allied Infantry Battalion (test)",
+      "kind": "infantry",
+      "echelon": "battalion",
+      "formation": 102,
+      "hex": [155, 83]
+    },
+    {
+      "id": 106,
+      "name": "1st Allied Artillery Battalion (test)",
+      "kind": "artillery",
+      "echelon": "battalion",
+      "formation": 102,
+      "hex": [160, 82]
+    },
+    {
+      "id": 107,
+      "name": "2nd Allied Division Headquarters (test)",
+      "kind": "headquarters",
+      "echelon": "company",
+      "formation": 103,
+      "hex": [171, 85]
+    },
+    {
+      "id": 108,
+      "name": "4th Allied Infantry Battalion (test)",
+      "kind": "infantry",
+      "echelon": "battalion",
+      "formation": 103,
+      "hex": [171, 85]
+    },
+    {
+      "id": 109,
+      "name": "5th Allied Infantry Battalion (test)",
+      "kind": "infantry",
+      "echelon": "battalion",
+      "formation": 103,
+      "hex": [176, 88],
+      "mobility": "motorised"
+    },
+    {
+      "id": 110,
+      "name": "1st Allied Anti-Tank Battalion (test)",
+      "kind": "antiTank",
+      "echelon": "battalion",
+      "formation": 103,
+      "hex": [171, 85]
+    },
+    {
+      "id": 111,
+      "name": "Allied Armoured Brigade Headquarters (test)",
+      "kind": "headquarters",
+      "echelon": "company",
+      "formation": 104,
+      "hex": [159, 90]
+    },
+    {
+      "id": 112,
+      "name": "1st Allied Tank Battalion (test)",
+      "kind": "armour",
+      "echelon": "battalion",
+      "formation": 104,
+      "hex": [159, 90]
+    },
+    {
+      "id": 113,
+      "name": "2nd Allied Tank Battalion (test)",
+      "kind": "armour",
+      "echelon": "battalion",
+      "formation": 104,
+      "hex": [159, 90]
+    },
+    {
+      "id": 114,
+      "name": "1st Allied Reconnaissance Battalion (test)",
+      "kind": "reconnaissance",
+      "echelon": "battalion",
+      "formation": 104,
+      "hex": [152, 83],
+      "posture": "screen"
+    },
+    {
+      "id": 115,
+      "name": "1st Allied Supply Column (test)",
+      "kind": "supply",
+      "echelon": "battalion",
+      "formation": 101,
+      "hex": [171, 85]
+    }
+  ],
+  "commands": [
+    {
+      "id": 1,
+      "name": "Axis Corps Command",
+      "side": "axis",
+      "formations": [1],
+      "units": [],
+      "functions": ["sea"]
+    },
+    {
+      "id": 2,
+      "name": "Axis 1st Division Command",
+      "side": "axis",
+      "formations": [2],
+      "units": [],
+      "functions": []
+    },
+    {
+      "id": 3,
+      "name": "Axis 2nd Division Command",
+      "side": "axis",
+      "formations": [3],
+      "units": [],
+      "functions": []
+    },
+    {
+      "id": 4,
+      "name": "Axis Armoured Command",
+      "side": "axis",
+      "formations": [4],
+      "units": [],
+      "functions": []
+    },
+    {
+      "id": 5,
+      "name": "Axis Services Command",
+      "side": "axis",
+      "formations": [],
+      "units": [15],
+      "functions": ["supply", "air"]
+    },
+    {
+      "id": 101,
+      "name": "Allied Corps Command",
+      "side": "allies",
+      "formations": [101],
+      "units": [],
+      "functions": ["sea"]
+    },
+    {
+      "id": 102,
+      "name": "Allied 1st Division Command",
+      "side": "allies",
+      "formations": [102],
+      "units": [],
+      "functions": []
+    },
+    {
+      "id": 103,
+      "name": "Allied 2nd Division Command",
+      "side": "allies",
+      "formations": [103],
+      "units": [],
+      "functions": []
+    },
+    {
+      "id": 104,
+      "name": "Allied Armoured Command",
+      "side": "allies",
+      "formations": [104],
+      "units": [],
+      "functions": []
+    },
+    {
+      "id": 105,
+      "name": "Allied Services Command",
+      "side": "allies",
+      "formations": [],
+      "units": [115],
+      "functions": ["supply", "air"]
+    }
+  ],
+  "seatLists": [
+    [
+      { "side": "axis", "chief": true, "commands": [1, 2, 3, 4, 5] },
+      { "side": "allies", "chief": true, "commands": [101, 102, 103, 104, 105] }
+    ],
+    [
+      { "side": "axis", "chief": true, "commands": [1, 2, 3, 4, 5] },
+      { "side": "allies", "chief": true, "commands": [101, 104, 105] },
+      { "side": "allies", "chief": false, "commands": [102, 103] }
+    ],
+    [
+      { "side": "axis", "chief": true, "commands": [1, 4, 5] },
+      { "side": "axis", "chief": false, "commands": [2, 3] },
+      { "side": "allies", "chief": true, "commands": [101, 104, 105] },
+      { "side": "allies", "chief": false, "commands": [102, 103] }
+    ],
+    [
+      { "side": "axis", "chief": true, "commands": [1, 4, 5] },
+      { "side": "axis", "chief": false, "commands": [2, 3] },
+      { "side": "allies", "chief": true, "commands": [101, 105] },
+      { "side": "allies", "chief": false, "commands": [102, 103] },
+      { "side": "allies", "chief": false, "commands": [104] }
+    ],
+    [
+      { "side": "axis", "chief": true, "commands": [1, 5] },
+      { "side": "axis", "chief": false, "commands": [2, 3] },
+      { "side": "axis", "chief": false, "commands": [4] },
+      { "side": "allies", "chief": true, "commands": [101, 105] },
+      { "side": "allies", "chief": false, "commands": [102, 103] },
+      { "side": "allies", "chief": false, "commands": [104] }
+    ],
+    [
+      { "side": "axis", "chief": true, "commands": [1, 5] },
+      { "side": "axis", "chief": false, "commands": [2, 3] },
+      { "side": "axis", "chief": false, "commands": [4] },
+      { "side": "allies", "chief": true, "commands": [101, 105] },
+      { "side": "allies", "chief": false, "commands": [102] },
+      { "side": "allies", "chief": false, "commands": [103] },
+      { "side": "allies", "chief": false, "commands": [104] }
+    ],
+    [
+      { "side": "axis", "chief": true, "commands": [1, 5] },
+      { "side": "axis", "chief": false, "commands": [2] },
+      { "side": "axis", "chief": false, "commands": [3] },
+      { "side": "axis", "chief": false, "commands": [4] },
+      { "side": "allies", "chief": true, "commands": [101, 105] },
+      { "side": "allies", "chief": false, "commands": [102] },
+      { "side": "allies", "chief": false, "commands": [103] },
+      { "side": "allies", "chief": false, "commands": [104] }
+    ],
+    [
+      { "side": "axis", "chief": true, "commands": [1, 5] },
+      { "side": "axis", "chief": false, "commands": [2] },
+      { "side": "axis", "chief": false, "commands": [3] },
+      { "side": "axis", "chief": false, "commands": [4] },
+      { "side": "allies", "chief": true, "commands": [101] },
+      { "side": "allies", "chief": false, "commands": [102] },
+      { "side": "allies", "chief": false, "commands": [103] },
+      { "side": "allies", "chief": false, "commands": [104] },
+      { "side": "allies", "chief": false, "commands": [105] }
+    ],
+    [
+      { "side": "axis", "chief": true, "commands": [1] },
+      { "side": "axis", "chief": false, "commands": [2] },
+      { "side": "axis", "chief": false, "commands": [3] },
+      { "side": "axis", "chief": false, "commands": [4] },
+      { "side": "axis", "chief": false, "commands": [5] },
+      { "side": "allies", "chief": true, "commands": [101] },
+      { "side": "allies", "chief": false, "commands": [102] },
+      { "side": "allies", "chief": false, "commands": [103] },
+      { "side": "allies", "chief": false, "commands": [104] },
+      { "side": "allies", "chief": false, "commands": [105] }
+    ]
+  ],
+  "control": [
+    { "side": "axis", "cols": [24, 150], "rows": [58, 128] },
+    { "side": "allies", "cols": [151, 226], "rows": [70, 128] },
+    { "side": "axis", "cols": [151, 152], "rows": [78, 82] }
+  ]
+}

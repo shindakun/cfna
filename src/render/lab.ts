@@ -26,6 +26,8 @@ import type {
   UnitSprite,
 } from './api';
 import { lattice } from './fields';
+import { IndexedDbStore, exportSave, importSave } from '../store/index';
+import { createMapView } from './index';
 import './labTypes';
 import { ThreeMapView } from './view';
 
@@ -114,6 +116,7 @@ function createUnits(map: TheatreMap, count: number): UnitSprite[] {
       label: `${1 + Math.floor(lattice(i, 6, 7) * 180)} ${LABELS[kind] ?? ''}`,
       strength: 20 + Math.floor(lattice(i, 8, 7) * 81),
       formation,
+      formationLabel: `${1 + (formation % 90)} ${['Armd', 'Inf', 'Mot', 'Bde'][formation % 4]!}`,
     };
   });
 }
@@ -183,7 +186,8 @@ async function start(): Promise<void> {
   const canvas = document.querySelector<HTMLCanvasElement>('#map')!;
   const status = document.querySelector<HTMLElement>('#status')!;
   const panel = document.querySelector<HTMLElement>('#panel')!;
-  document.body.classList.toggle('bare', new URLSearchParams(location.search).has('bare'));
+  const query = new URLSearchParams(location.search);
+  document.body.classList.toggle('bare', query.has('bare'));
   const base = import.meta.env.BASE_URL;
   const [bin, json] = await Promise.all([
     fetch(`${base}map/theatre.bin`).then(async (r) => new Uint8Array(await r.arrayBuffer())),
@@ -194,6 +198,10 @@ async function start(): Promise<void> {
   const picks: PickResult[] = [];
   const contexts: PickResult[] = [];
   const hovers: (PickResult | null)[] = [];
+  const cursors: HexRef[] = [];
+  let readyCount = 0;
+  let sawReady: () => void = () => undefined;
+  const ready = new Promise<void>((resolve) => (sawReady = resolve));
   let hover: PickResult | null = null;
   const report = (): void => {
     const { centerCol, centerRow, pixelsPerHex } = view.getView();
@@ -205,6 +213,7 @@ async function start(): Promise<void> {
       (hover ? `  hover ${hover.hex.col}, ${hover.hex.row}` : '') +
       (last ? `  pick ${last.hex.col}, ${last.hex.row} [${last.units.length}]` : '');
   };
+  const created = performance.now();
   const view = new ThreeMapView(canvas, {
     onPick: (pick) => {
       picks.push(pick);
@@ -221,11 +230,20 @@ async function start(): Promise<void> {
       report();
     },
     onViewChange: () => report(),
+    onCursor: (hex) => cursors.push(hex),
+    onReady: () => {
+      readyCount += 1;
+      sawReady();
+    },
   });
+  const construct = performance.now() - created;
   const before = performance.now();
   view.setMap({ bin, json });
   const decodeAndBuild = performance.now() - before;
-  view.drawAndWait();
+  // `?sync` measures a first frame that does not wait for the shader compiler.
+  if (query.has('sync')) view.drawAndWait();
+  const syncFrame = performance.now() - before;
+  await ready;
   const firstFrame = performance.now() - before;
 
   const setCount = (count: number): void => view.setUnits(createUnits(map, count));
@@ -263,14 +281,18 @@ async function start(): Promise<void> {
   let demo = false;
   button('Paths', () => setDemo((demo = !demo)));
 
-  setCount(3000);
+  if (!query.has('first')) setCount(3000);
   window.lab = {
+    createMapView,
+    store: { open: (name) => IndexedDbStore.open({ name }), exportSave, importSave },
+    cursors,
+    readyCount: () => readyCount,
     view,
     map,
     picks,
     contexts,
     hovers,
-    times: { decodeAndBuild, firstFrame },
+    times: { construct, decodeAndBuild, syncFrame, firstFrame },
     setCount,
     setOverlay,
     setDemo,

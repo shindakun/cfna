@@ -18,16 +18,15 @@ const KINDS: Record<UnitKind, SpriteKind> = {
   [UnitKind.Supply]: 'supply',
 };
 
-/** The map view has no mark for an army or a battery. The nearest mark stands in. */
 const ECHELONS: Record<Echelon, UnitEchelon> = {
-  [Echelon.Army]: 'corps',
+  [Echelon.Army]: 'army',
   [Echelon.Corps]: 'corps',
   [Echelon.Division]: 'division',
   [Echelon.Brigade]: 'brigade',
   [Echelon.Regiment]: 'regiment',
   [Echelon.Battalion]: 'battalion',
   [Echelon.Company]: 'company',
-  [Echelon.Battery]: 'company',
+  [Echelon.Battery]: 'battery',
 };
 
 const NATIONS: Record<Nation, string> = {
@@ -41,7 +40,9 @@ const NATIONS: Record<Nation, string> = {
 const MAX_LABEL = 8;
 
 /** A short name for a counter: the full name when it fits, or numbers and first letters. */
-export function shortLabel(name: string): string {
+export function shortLabel(fullName: string): string {
+  // "(test)" marks an invented unit. The counter has no room for it.
+  const name = fullName.replace(/\s*\([^)]*\)/g, '');
   if (name.length <= MAX_LABEL) return name;
   return name
     .split(/\s+/)
@@ -57,29 +58,34 @@ export function buildSprites(
   grid: GridSize,
   activeSeat: SeatId | null,
 ): UnitSprite[] {
+  const formations = new Map(view.formations.map((item) => [item.id, item.name]));
   const own = view.units
     .filter((unit) => unit.hex >= 0)
-    .map((unit): UnitSprite => ({
-      id: unit.id,
-      hex: indexToOffset(grid, unit.hex),
-      kind: KINDS[unit.kind],
-      echelon: ECHELONS[unit.echelon],
-      nation: NATIONS[unit.nation],
-      relation: unit.owner === activeSeat ? 'own-seat' : 'same-side',
-      label: shortLabel(unit.name),
-      // M4 adds strength to the engine. Each unit is complete until then.
-      strength: 100,
-      formation: unit.attachedTo || unit.formation,
-    }));
-  // A contact names a unit and a hex only. M10 adds the kind and the nation.
+    .map((unit): UnitSprite => {
+      const formation = unit.attachedTo || unit.formation;
+      const name = formations.get(formation);
+      return {
+        id: unit.id,
+        hex: indexToOffset(grid, unit.hex),
+        kind: KINDS[unit.kind],
+        echelon: ECHELONS[unit.echelon],
+        nation: NATIONS[unit.nation],
+        relation: unit.owner === activeSeat ? 'own-seat' : 'same-side',
+        label: shortLabel(unit.name),
+        strength: view.conditions.get(unit.id)?.strength ?? 100,
+        formation,
+        ...(name === undefined ? {} : { formationLabel: shortLabel(name) }),
+      };
+    });
+  // The label of a contact is a question mark until an own unit was next to it.
   const enemy = view.enemyContacts.map((contact): UnitSprite => ({
     id: contact.unit,
     hex: indexToOffset(grid, contact.hex),
-    kind: 'infantry',
-    echelon: 'battalion',
-    nation: '',
+    kind: KINDS[contact.kind],
+    echelon: ECHELONS[contact.echelon],
+    nation: NATIONS[contact.nation],
     relation: 'enemy',
-    label: '?',
+    label: contact.identified ? 'Enemy' : '?',
     strength: 100,
     formation: 0,
   }));

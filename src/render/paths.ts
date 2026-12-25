@@ -1,14 +1,17 @@
 /** Planned paths with arrow heads, and the ring round the selected hex. */
 import { BufferGeometry, type Mesh, type ShaderMaterial } from 'three';
 import type { HexRef, PathOverlay } from './api';
-import { type Point, hexCorner, hexToWorld } from './geometry';
+import { CORNER_RADIUS, type Point, hexCorner, hexToWorld } from './geometry';
 import { PATH_STYLES, rgb } from './palette';
 import { RibbonBuilder, type RibbonSample, curve, middle } from './ribbon';
 import { LayerOrder, type SharedUniforms, createLayerMaterial, createLayerMesh } from './uniforms';
 
 const STYLE_IDS = { move: 0, attack: 1, supply: 2, preview: 3 } as const;
 const RING_STYLE = 4;
+const CURSOR_STYLE = 5;
 const HEAD = 10;
+/** The cursor stays this large at far zoom, in CSS pixels from its centre to a corner. */
+const CURSOR_MIN_PX = 13;
 /** A path starts at the edge of the counter, so that the counter stays legible. */
 const START_GAP = 0.36;
 /** The arrow point stops at the edge of a counter in the last hex. */
@@ -30,6 +33,7 @@ void main() {
   float halfWidth =
     style == 1 ? clamp(uPx * 0.055, 2.0, 5.0) :
     style == 4 ? clamp(uPx * 0.03, 1.4, 3.0) :
+    style == 5 ? clamp(uPx * 0.05, 2.0, 4.0) :
                  clamp(uPx * 0.04, 1.6, 3.6);
   float headSize = halfWidth * 3.4 + 2.0;
   vec2 tangent = vec2(aNormal.y, -aNormal.x);
@@ -55,8 +59,8 @@ flat in float vHalf;
 in vec2 vLocal;
 in float vHead;
 uniform float uDpr;
-uniform vec3 uCore[5];
-uniform vec3 uCasing[5];
+uniform vec3 uCore[6];
+uniform vec3 uCasing[6];
 out vec4 outColour;
 
 float inside(float distance) { return clamp(0.5 - distance * uDpr, 0.0, 1.0); }
@@ -79,7 +83,7 @@ void main() {
     }
   }
   float core = inside(d);
-  float casing = inside(d - 1.4);
+  float casing = inside(d - (vStyle == ${CURSOR_STYLE} ? 2.2 : 1.4));
   if (casing <= 0.0) discard;
   outColour = vec4(mix(uCasing[vStyle], uCore[vStyle], core) * casing, casing);
 }`;
@@ -157,6 +161,51 @@ export function buildRing(hex: HexRef): RibbonBuilder {
   return builder;
 }
 
+/** How much larger than its hex the cursor is at a zoom. */
+export function cursorScale(pixelsPerHex: number): number {
+  return Math.max(1.05, CURSOR_MIN_PX / (pixelsPerHex * CORNER_RADIUS));
+}
+
+/** The keyboard cursor: a bracket at each corner of the hex. The selection ring is a full line. */
+export function buildCursor(hex: HexRef, scale: number): RibbonBuilder {
+  const builder = new RibbonBuilder();
+  const centre = hexToWorld(hex);
+  const corner = (i: number): Point => {
+    const at = hexCorner(hex, i);
+    return {
+      x: centre.x + (at.x - centre.x) * scale,
+      y: centre.y + (at.y - centre.y) * scale,
+    };
+  };
+  const mix = (a: Point, b: Point, t: number): Point => ({
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+  });
+  for (let i = 0; i < 6; i++) {
+    const at = corner(i);
+    const normal = {
+      nx: (2 * (at.x - centre.x)) / scale,
+      ny: (2 * (at.y - centre.y)) / scale,
+      phase: 0,
+      extra: 0,
+    };
+    const arm = (other: Point) => {
+      const end = mix(at, other, 0.27);
+      const middlePoint = middle(at, other);
+      const length = Math.hypot(middlePoint.x - centre.x, middlePoint.y - centre.y);
+      return {
+        ...end,
+        nx: (middlePoint.x - centre.x) / length,
+        ny: (middlePoint.y - centre.y) / length,
+        phase: 0,
+        extra: 0,
+      };
+    };
+    builder.add([arm(corner(i + 5)), { ...at, ...normal }, arm(corner(i + 1))], CURSOR_STYLE);
+  }
+  return builder;
+}
+
 /** A layer of ribbons that the app can change at any time. */
 export class PathLayer {
   readonly mesh: Mesh<BufferGeometry, ShaderMaterial>;
@@ -165,6 +214,7 @@ export class PathLayer {
     const styles = [
       ...Object.keys(STYLE_IDS).map((key) => PATH_STYLES[key as keyof typeof STYLE_IDS]),
       { core: '#ffd21f', casing: '#1d1712' },
+      { core: '#ffffff', casing: '#0b2f6b' },
     ];
     const material = createLayerMaterial(
       shared,

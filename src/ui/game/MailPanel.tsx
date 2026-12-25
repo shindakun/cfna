@@ -1,7 +1,7 @@
 import { useState } from 'preact/hooks';
-import type { GameModel, SessionStatus } from '../model';
+import type { GameModel, SeatId, SessionStatus } from '../model';
 import { MessageBox } from '../MessageBox';
-import { PROBLEMS, waitText } from '../nextAction';
+import { PROBLEMS, nextAction, waitText } from '../nextAction';
 import { Button, Icon } from '../parts';
 import type { IconName } from '../parts';
 import type { GameHandle } from '../services';
@@ -9,6 +9,7 @@ import { ShareDialog } from '../ShareDialog';
 import type { ShareRequest } from '../ShareDialog';
 import { count, hashText, messageText } from '../text';
 import { SideName } from '../screens/NewGame';
+import { AbsentDialog, AskForSeat, Requests } from './AbsentDialog';
 import { NextStep } from './NextStep';
 
 type SeatState = SessionStatus['seats'][number];
@@ -27,23 +28,47 @@ export function mailState(seat: SeatState): { icon: IconName; text: string; good
 }
 
 /** What each seat posted, the next step of the player, bundles, the paste box and the history. */
-export function MailPanel(props: { game: GameHandle; model: GameModel; onAct: () => void }) {
+export function MailPanel(props: {
+  game: GameHandle;
+  model: GameModel;
+  onAct: () => void;
+  /** An action made a message. The caller shows it. */
+  onMade: () => void;
+  /** Opens the order screen for an absent seat. */
+  onWrite: (seat: SeatId, alsoAbsent: readonly SeatId[]) => void;
+  onReplay: (window: number) => void;
+}) {
   const { game, model } = props;
-  const { status } = model;
+  const { status, ownSeats } = model;
+  const [absent, setAbsent] = useState<SeatId | null>(null);
   const [share, setShare] = useState<ShareRequest | null>(null);
   const shareBundle = (title: string, text: string, message: Uint8Array): void => {
     setShare({ title, text, message, fileName: `${model.name} ${title}` });
   };
 
+  const shareLog = (): void => {
+    shareBundle(
+      'Bundle of the full game',
+      'It holds each message from the invite to now. A new player, or a player who lost the game, starts from it.',
+      game.bundle(),
+    );
+  };
+
   return (
     <div class="stack stack--wide">
-      <section aria-label="Your next step">
-        <NextStep model={model} onAct={props.onAct} />
-      </section>
+      {/* The seat list below names the seats that the game waits for. */}
+      {nextAction(model).kind !== 'wait' && (
+        <section aria-label="Your next step">
+          <NextStep model={model} onAct={props.onAct} />
+        </section>
+      )}
+
+      <Requests game={game} model={model} onMade={props.onMade} />
 
       <section class="stack">
         <h3>Window {status.window + 1}</h3>
-        <p data-testid="waiting">{waitText(status)}</p>
+        <PhaseSteps model={model} />
+        <p data-testid="waiting">{model.view?.over ? 'The scenario is over.' : waitText(status)}</p>
         <ul class="seat-list">
           {status.seats.map((seat) => {
             const state = mailState(seat);
@@ -56,25 +81,59 @@ export function MailPanel(props: { game: GameHandle; model: GameModel; onAct: ()
                   </strong>
                   <SideName side={seat.side} />
                 </div>
-                <span class={state.good ? 'state state--good' : 'state'}>
-                  <Icon name={state.icon} />
-                  {state.text}
+                <span class="seat-list__head">
+                  <span class={state.good ? 'state state--good' : 'state'}>
+                    <Icon name={state.icon} />
+                    {state.text}
+                  </span>
+                  {ownSeats.length > 0 && !seat.own && seat.waitingFor !== null && (
+                    <Button
+                      tone="quiet"
+                      aria-haspopup="dialog"
+                      onClick={() => {
+                        setAbsent(seat.seat);
+                      }}
+                    >
+                      Is seat {seat.seat + 1} absent?
+                    </Button>
+                  )}
                 </span>
               </li>
             );
           })}
         </ul>
-        {!model.hotSeat && (
-          <p class="hint">
-            The screens for a proxy, a consent and a new player come in milestone M3.
-          </p>
-        )}
       </section>
 
       {!model.hotSeat && (
         <section class="stack">
           <h3>Open a message</h3>
           <MessageBox link={false} />
+        </section>
+      )}
+
+      {ownSeats.length === 0 && (
+        <section>
+          <AskForSeat game={game} model={model} onMade={props.onMade} />
+        </section>
+      )}
+
+      {ownSeats.length > 0 && status.window > 0 && (
+        <section class="stack">
+          <h3>Replay</h3>
+          <p>The replay shows what your side saw in a closed window.</p>
+          <div class="actions">
+            {Array.from({ length: status.window }, (_, window) => (
+              <Button
+                key={window}
+                icon="play"
+                onClick={() => {
+                  props.onReplay(window);
+                }}
+              >
+                Window {window + 1}
+              </Button>
+            )).reverse()}
+          </div>
         </section>
       )}
 
@@ -105,11 +164,7 @@ export function MailPanel(props: { game: GameHandle; model: GameModel; onAct: ()
           <Button
             icon="share"
             onClick={() => {
-              shareBundle(
-                'Bundle of the full game',
-                'It holds each message from the invite to now. A player who lost the game can start from it.',
-                game.bundle(),
-              );
+              shareLog();
             }}
           >
             Full log
@@ -125,6 +180,28 @@ export function MailPanel(props: { game: GameHandle; model: GameModel; onAct: ()
           if (message) shareBundle(name, 'The thread can hold a message two times.', message);
         }}
       />
+      {absent !== null && (
+        <AbsentDialog
+          game={game}
+          model={model}
+          seat={absent}
+          onWrite={(seat, alsoAbsent) => {
+            setAbsent(null);
+            props.onWrite(seat, alsoAbsent);
+          }}
+          onShareLog={() => {
+            setAbsent(null);
+            shareLog();
+          }}
+          onMade={() => {
+            setAbsent(null);
+            props.onMade();
+          }}
+          onClose={() => {
+            setAbsent(null);
+          }}
+        />
+      )}
       {share && (
         <ShareDialog
           request={share}
@@ -134,6 +211,31 @@ export function MailPanel(props: { game: GameHandle; model: GameModel; onAct: ()
         />
       )}
     </div>
+  );
+}
+
+/** Where the window is: all players seal, then all open, then each device computes the result. */
+function PhaseSteps({ model }: { model: GameModel }) {
+  const { status, view, hotSeat } = model;
+  if (view?.over || hotSeat) return null;
+  const revealing = status.phase === 'reveal';
+  const total = status.seats.length;
+  const sealed = status.seats.filter((seat) => seat.commit === 'held' || seat.source).length;
+  const opened = status.seats.filter((seat) => seat.reveal === 'held' || seat.source).length;
+  const steps = [
+    { name: 'Seal', note: revealing ? 'Complete' : `${sealed} of ${total}`, now: !revealing },
+    { name: 'Open', note: revealing ? `${opened} of ${total}` : 'Next', now: revealing },
+    { name: 'Result', note: 'Automatic', now: false },
+  ];
+  return (
+    <ol class="phases" aria-label="Steps of this window">
+      {steps.map((step) => (
+        <li key={step.name} aria-current={step.now ? 'step' : undefined}>
+          <strong>{step.name}</strong>
+          <span>{step.note}</span>
+        </li>
+      ))}
+    </ol>
   );
 }
 

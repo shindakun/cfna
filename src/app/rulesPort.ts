@@ -3,7 +3,6 @@ import {
   NO_ORDERS,
   type Orders,
   RULES_VERSION,
-  type Resolution,
   type Scenario,
   Side,
   buildTestScenario,
@@ -11,6 +10,7 @@ import {
   decodeOrders,
   deserialize,
   hashState,
+  parseScenario,
   resolveWindow,
   serialize,
   windowLength,
@@ -19,13 +19,22 @@ import type { GameSetup, RulesPort, RulesState, SeatSpec, WindowInput } from '..
 
 import { decodeEngineOptions } from './engineOptions';
 
+/** The scenario files of the build. The first one is the default of a new game. */
+const FILES = import.meta.glob<unknown>('../../data/scenarios/*.json', {
+  eager: true,
+  import: 'default',
+});
+
 /** The rules engine behind the mail protocol. See docs/rules/14-ui.md section 3. */
+
+/** Id of the small scenario with an invented map. */
+export const TEST_SCENARIO = 'test';
 
 let scenarios: readonly Scenario[] | null = null;
 
 /** The scenarios of this build. The first call also registers the map of the test scenario. */
 export function allScenarios(): readonly Scenario[] {
-  return (scenarios ??= [buildTestScenario()]);
+  return (scenarios ??= [...Object.values(FILES).map(parseScenario), buildTestScenario()]);
 }
 
 /** The engine uses numbers for the sides. The protocol uses names. */
@@ -67,8 +76,9 @@ export function ordersFromBytes(bytes: Uint8Array): Orders {
   }
 }
 
+/** `over` ends the game for the mail protocol. The engine refuses a window after the last day. */
 export function pack(state: GameState): RulesState {
-  return { state: serialize(state), hash: hashState(state) };
+  return { state: serialize(state), hash: hashState(state), over: isOver(state) };
 }
 
 /** True when the engine has no more days to resolve. */
@@ -76,29 +86,24 @@ export function isOver(state: GameState): boolean {
   return windowLength(state.calendar) <= 0;
 }
 
-/**
- * Resolves one window and keeps the events. The protocol has no end of the game: it opens a
- * window after the last one. The engine refuses that window, so the state stays the same.
- */
-export function resolveInput(input: WindowInput): RulesState & Pick<Resolution, 'events'> {
-  const before = deserialize(input.state);
-  if (isOver(before)) return { ...pack(before), events: [] };
-  if (before.calendar.windowIndex !== input.window) {
-    throw new Error(`The state is for window ${before.calendar.windowIndex}, not ${input.window}.`);
-  }
-  const orders = new Map(
+/** The orders of all seats of a window, as the engine takes them. */
+export function windowOrders(input: WindowInput): Map<number, Orders> {
+  return new Map(
     [...input.orders].map(([seat, item]) => [seat, ordersFromBytes(item.orders)] as const),
   );
-  const { state, events } = resolveWindow(before, orders, input.seed);
-  return { ...pack(state), events };
 }
 
 /** The engine on the thread of the caller. The app uses the worker (engineHost.ts). */
 export const engineRules: RulesPort = {
   initial: (setup) => pack(initialState(setup)),
   resolve(input) {
-    const { state, hash } = resolveInput(input);
-    return { state, hash };
+    const before = deserialize(input.state);
+    if (before.calendar.windowIndex !== input.window) {
+      throw new Error(
+        `The state is for window ${before.calendar.windowIndex}, not ${input.window}.`,
+      );
+    }
+    return pack(resolveWindow(before, windowOrders(input), input.seed).state);
   },
 };
 

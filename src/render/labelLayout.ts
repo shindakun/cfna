@@ -33,7 +33,7 @@ export interface LabelPlace {
   readonly minPx: number;
 }
 
-interface Box {
+export interface Box {
   readonly minX: number;
   readonly maxX: number;
   readonly minY: number;
@@ -52,7 +52,11 @@ function overlaps(a: Box, b: Box): boolean {
   return a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY;
 }
 
-function boxAt(item: LabelItem, offset: { x: number; y: number }, px: number): Box {
+function boxAt(
+  item: Pick<LabelItem, 'x' | 'y' | 'width' | 'height'>,
+  offset: { readonly x: number; readonly y: number },
+  px: number,
+): Box {
   const x = item.x * px + offset.x;
   const y = item.y * px + offset.y;
   const pad = 2;
@@ -116,4 +120,67 @@ function symbolBox(item: LabelItem, px: number): Box {
   const y = item.y * px;
   const r = item.symbol * 0.8;
   return { minX: x - r, maxX: x + r, minY: y - r, maxY: y + r };
+}
+
+export interface NameItem {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  /** A key name always shows. A minor name goes away when it has no free position. */
+  readonly isKey: boolean;
+  /** Offsets of the centre in CSS pixels, in order of preference. */
+  readonly options: readonly { readonly x: number; readonly y: number }[];
+  /** The option of the last layout. It stays when the change is small. */
+  readonly last: number;
+}
+
+/** A minor name can lose this share of its area to a counter. */
+const COVER_LIMIT = 0.08;
+/** Price of each step down the list of options, and the bonus of the option of the last layout. */
+const STEP_PRICE = 0.015;
+const LAST_BONUS = 0.1;
+
+/**
+ * Moves names away from counters at one zoom. `names` is in order of importance. The result has the
+ * chosen option of each name, or -1 for a name that does not show.
+ */
+export function avoidCounters(
+  names: readonly NameItem[],
+  obstacles: readonly Box[],
+  px: number,
+): number[] {
+  const taken: Box[] = [];
+  const share = (box: Box, others: readonly Box[]): number => {
+    let area = 0;
+    for (const other of others) {
+      const w = Math.min(box.maxX, other.maxX) - Math.max(box.minX, other.minX);
+      const h = Math.min(box.maxY, other.maxY) - Math.max(box.minY, other.minY);
+      if (w > 0 && h > 0) area += w * h;
+    }
+    return area / ((box.maxX - box.minX) * (box.maxY - box.minY));
+  };
+  return names.map((name) => {
+    let best = -1;
+    let bestBox: Box | null = null;
+    let lowest = Infinity;
+    const test = (i: number, price: number) => {
+      const box = boxAt(name, name.options[i]!, px);
+      const crowded = share(box, taken);
+      if (!name.isKey && crowded > 0) return;
+      const covered = share(box, obstacles);
+      if (!name.isKey && covered > COVER_LIMIT) return;
+      const total = price + covered + 2 * crowded;
+      if (total >= lowest) return;
+      lowest = total;
+      best = i;
+      bestBox = box;
+    };
+    if (name.options[name.last]) test(name.last, STEP_PRICE * name.last - LAST_BONUS);
+    // A later option costs more, so the search stops when no later option can win.
+    for (let i = 0; i < name.options.length && STEP_PRICE * i < lowest; i++)
+      test(i, STEP_PRICE * i);
+    if (bestBox) taken.push(bestBox);
+    return best;
+  });
 }

@@ -14,12 +14,20 @@ export interface InputHandlers extends Omit<GestureHandlers, 'schedule'> {
   onWheelZoom(at: Point, factor: number): void;
   onContextMenu(at: Point): void;
   onHover(at: Point | null): void;
-  /** Direction of a pan key. x grows to the right, y grows down. */
+  /** An arrow key moves the cursor by one hex. x grows to the right, y grows down. */
+  onKeyCursor(x: number, y: number): void;
+  /** Shift and an arrow key pans the map. */
   onKeyPan(x: number, y: number): void;
+  /** Enter or Space. */
+  onKeyPick(): void;
+  /** The context menu key, or Shift+F10. */
+  onKeyContext(): void;
+  /** The canvas lost the focus. */
+  onBlur(): void;
   onKeyZoom(direction: 1 | -1): void;
 }
 
-const PAN_KEYS: Readonly<Record<string, readonly [number, number]>> = {
+const ARROW_KEYS: Readonly<Record<string, readonly [number, number]>> = {
   ArrowLeft: [-1, 0],
   ArrowRight: [1, 0],
   ArrowUp: [0, -1],
@@ -32,6 +40,8 @@ export function attachInput(canvas: HTMLCanvasElement, handlers: InputHandlers):
   const stop = new AbortController();
   const options = { signal: stop.signal };
   let lastPointerWasTouch = false;
+  /** The keydown handler did the work, and the browser can send a contextmenu event too. */
+  let menuKeyIsDone = false;
 
   const gestures = new GestureTracker({
     onDragStart: () => handlers.onDragStart(),
@@ -61,6 +71,7 @@ export function attachInput(canvas: HTMLCanvasElement, handlers: InputHandlers):
     'pointerdown',
     (event) => {
       lastPointerWasTouch = event.pointerType !== 'mouse';
+      menuKeyIsDone = false;
       handlers.onPress();
       if (event.button !== 0) return;
       canvas.setPointerCapture(event.pointerId);
@@ -90,7 +101,7 @@ export function attachInput(canvas: HTMLCanvasElement, handlers: InputHandlers):
     (event) => {
       event.preventDefault();
       // The long press timer handles touch.
-      if (lastPointerWasTouch) return;
+      if (lastPointerWasTouch || menuKeyIsDone) return;
       gestures.cancel();
       handlers.onContextMenu(local(event));
     },
@@ -115,16 +126,26 @@ export function attachInput(canvas: HTMLCanvasElement, handlers: InputHandlers):
   canvas.addEventListener(
     'keydown',
     (event) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
-      const pan = PAN_KEYS[event.key];
+      menuKeyIsDone = false;
+      // The app can use a key first.
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      const arrow = ARROW_KEYS[event.key];
       const zoom = ZOOM_KEYS[event.key];
-      if (pan) handlers.onKeyPan(pan[0], pan[1]);
+      if (arrow && event.shiftKey) handlers.onKeyPan(arrow[0], arrow[1]);
+      else if (arrow) handlers.onKeyCursor(arrow[0], arrow[1]);
       else if (zoom) handlers.onKeyZoom(zoom);
-      else return;
+      else if (event.key === 'Enter' || event.key === ' ') {
+        // A key that stays down gives one pick.
+        if (!event.repeat) handlers.onKeyPick();
+      } else if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+        menuKeyIsDone = true;
+        if (!event.repeat) handlers.onKeyContext();
+      } else return;
       event.preventDefault();
     },
     options,
   );
+  canvas.addEventListener('blur', () => handlers.onBlur(), options);
 
   return () => {
     gestures.cancel();

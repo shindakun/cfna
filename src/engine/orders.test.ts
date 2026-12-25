@@ -15,12 +15,13 @@ import {
 import { createGame } from './scenario';
 import { testRandom } from './testRandom';
 import { buildTestScenario } from './testScenario';
-import { OFF_MAP, Posture } from './types';
+import { MarchMode, OFF_MAP, Posture } from './types';
 
 const move = (unit: number, path: readonly Direction[]): Order => ({
   type: OrderType.Move,
   unit,
   path,
+  mode: MarchMode.March,
 });
 const posture = (unit: number, value: Posture): Order => ({
   type: OrderType.Posture,
@@ -47,24 +48,26 @@ describe('codec', () => {
   });
 
   test('known bytes', () => {
-    expect([...encodeOrders(NO_ORDERS)]).toEqual([1, 0]);
-    // Version, 1 group, type 1, 1 order, unit 9, 4 steps, 1 + 6*2 + 36*3, 4.
+    expect([...encodeOrders(NO_ORDERS)]).toEqual([2, 0]);
+    // Version, 1 group, type 1, 1 order, unit 9, mode 2, 4 steps, 1 + 6*2 + 36*3, 4.
     expect([...encodeOrders({ orders: [move(9, [1, 2, 3, 4])] })]).toEqual([
-      1, 1, 1, 1, 9, 4, 121, 4,
+      2, 1, 1, 1, 9, 2, 4, 121, 4,
     ]);
   });
 
   test.each<[string, string, number[]]>([
-    ['an unknown order type', 'unknown-order-type', [1, 1, 99, 1, 1, 0]],
-    ['an unknown version', 'unknown-version', [2, 0]],
-    ['short input', 'truncated', [1, 1, 1, 1, 9, 4, 121]],
-    ['extra input', 'trailing-bytes', [1, 0, 0]],
-    ['an empty group', 'not-canonical', [1, 1, 1, 0]],
-    ['a repeated unit', 'not-canonical', [1, 1, 2, 2, 5, 3, 0, 3]],
-    ['a repeated type', 'not-canonical', [1, 2, 2, 1, 5, 3, 2, 1, 6, 3]],
-    ['a path byte above 215', 'bad-value', [1, 1, 1, 1, 9, 3, 216]],
-    ['bits after the path', 'bad-value', [1, 1, 1, 1, 9, 1, 6]],
-    ['an unknown posture', 'bad-value', [1, 1, 2, 1, 9, 7]],
+    ['an unknown order type', 'unknown-order-type', [2, 1, 99, 1, 1, 0]],
+    ['an unknown version', 'unknown-version', [1, 0]],
+    ['short input', 'truncated', [2, 1, 1, 1, 9, 2, 4, 121]],
+    ['extra input', 'trailing-bytes', [2, 0, 0]],
+    ['an empty group', 'not-canonical', [2, 1, 1, 0]],
+    ['a repeated unit', 'not-canonical', [2, 1, 2, 2, 5, 3, 0, 3]],
+    ['a repeated type', 'not-canonical', [2, 2, 2, 1, 5, 3, 2, 1, 6, 3]],
+    ['a path byte above 215', 'bad-value', [2, 1, 1, 1, 9, 2, 3, 216]],
+    ['bits after the path', 'bad-value', [2, 1, 1, 1, 9, 2, 1, 6]],
+    ['an unknown posture', 'bad-value', [2, 1, 2, 1, 9, 7]],
+    ['an unknown march mode', 'bad-value', [2, 1, 1, 1, 9, 4, 0]],
+    ['a battle week with a subject', 'bad-value', [2, 1, 4, 1, 2]],
   ])('%s fails with %s', (_, code, bytes) => {
     const decode = () => decodeOrders(Uint8Array.from(bytes));
     expect(decode).toThrow(DecodeError);
@@ -97,26 +100,28 @@ test('validateOrders gives a stable code for each problem', () => {
     posture(3, Posture.Screen),
   ];
   expect(validateOrders(state, 0, { orders })).toEqual([
-    { code: 'duplicate-order', index: 1, unit: 3 },
-    { code: 'unknown-unit', index: 2, unit: 999 },
-    { code: 'not-owner', index: 3, unit: 103 },
-    { code: 'unit-off-map', index: 4, unit: 4 },
-    { code: 'duplicate-order', index: 5, unit: 4 },
-    { code: 'bad-direction', index: 6, unit: 5 },
-    { code: 'path-too-long', index: 7, unit: 6 },
-    { code: 'path-leaves-map', index: 8, unit: 1 },
-    { code: 'bad-posture', index: 9, unit: 1 },
-    { code: 'unknown-order-type', index: 10, unit: 1 },
+    { code: 'duplicate-order', index: 1, unit: 3, formation: 0 },
+    { code: 'unknown-unit', index: 2, unit: 999, formation: 0 },
+    { code: 'not-owner', index: 3, unit: 103, formation: 0 },
+    { code: 'unit-off-map', index: 4, unit: 4, formation: 0 },
+    { code: 'duplicate-order', index: 5, unit: 4, formation: 0 },
+    { code: 'bad-direction', index: 6, unit: 5, formation: 0 },
+    { code: 'path-too-long', index: 7, unit: 6, formation: 0 },
+    { code: 'path-leaves-map', index: 8, unit: 1, formation: 0 },
+    { code: 'bad-posture', index: 9, unit: 1, formation: 0 },
+    { code: 'unknown-order-type', index: 10, unit: 1, formation: 0 },
   ]);
   expect(validateOrders(state, 3, NO_ORDERS)).toEqual([
-    { code: 'unknown-seat', index: -1, unit: 0 },
+    { code: 'unknown-seat', index: -1, unit: 0, formation: 0 },
   ]);
 });
 
 test('a seat cannot order a unit of another seat on the same side', () => {
   const state = createGame(buildTestScenario(), { seatCount: 3 });
   const orders = { orders: [move(106, [3])] };
-  expect(validateOrders(state, 1, orders)).toEqual([{ code: 'not-owner', index: 0, unit: 106 }]);
+  expect(validateOrders(state, 1, orders)).toEqual([
+    { code: 'not-owner', index: 0, unit: 106, formation: 0 },
+  ]);
   expect(validateOrders(state, 2, orders)).toEqual([]);
 });
 

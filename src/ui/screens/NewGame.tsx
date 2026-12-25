@@ -110,7 +110,7 @@ function Setup({ scenarios }: { scenarios: readonly ScenarioInfo[] }) {
         </Field>
         <Field
           label="Scenario"
-          hint={`Starts on ${dateText(scenario.start)}. ${count(scenario.days / 7, 'week')}, ${count(scenario.units, 'unit')}. The names and the map are invented for tests.`}
+          hint={`Starts on ${dateText(scenario.start)}. ${count(scenario.days / 7, 'week')}, ${count(scenario.units, 'unit')}. ${scenario.invented ? 'The names and the map are invented. It is good for a first try.' : 'The map is the real theatre. The units are invented.'}`}
         >
           {(ids) => (
             <select

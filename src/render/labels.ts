@@ -3,10 +3,9 @@
  * puts each one on whole device pixels, so the text is as sharp as text on the page.
  */
 import {
-  BufferAttribute,
   CanvasTexture,
   InstancedBufferAttribute,
-  InstancedBufferGeometry,
+  type InstancedBufferGeometry,
   LinearFilter,
   type Mesh,
   type ShaderMaterial,
@@ -14,9 +13,18 @@ import {
 import { Terrain, type TheatreMap } from '../engine/index';
 import type { HexRef } from './api';
 import { hexToWorld, worldToGridHex } from './geometry';
-import { type CounterSprite, NEAR_FROM, type UnitIndex } from './counterLayout';
-import { type LabelItem, placeLabels } from './labelLayout';
+import {
+  CAPTION_PX,
+  type Caption,
+  type CounterSprite,
+  type DetailLevel,
+  type Leader,
+  NEAR_FROM,
+  type UnitIndex,
+} from './counterLayout';
+import { type Box, type LabelItem, avoidCounters, placeLabels } from './labelLayout';
 import { type AreaName, type Place, type PlaceSymbol, readAreas, readPlaces } from './places';
+import { createQuad } from './quad';
 import { LayerOrder, type SharedUniforms, createLayerMaterial, createLayerMesh } from './uniforms';
 
 const SANS = '"Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif';
@@ -39,17 +47,18 @@ const SYMBOL_ZOOM = 11;
 /** The layout chooses the side of a label for this zoom or a nearer one. */
 const COST_ZOOM = 9;
 
-/**
- * A place with units: between these zooms its name moves from beside the symbol to the lowest
- * corner of the hex, and its symbol moves to the highest corner.
- */
-const SHIFT_FROM = 22;
-const SHIFT_TO = 30;
 /** Distance from the hex centre to a moved name and a moved symbol, in hex widths. */
 const NAME_DROP = 0.35;
 const SYMBOL_RISE = 0.44;
-/** A name with this rank or more always shows over formation markers. */
+/** A name with this rank or more always shows. */
 const KEY_RANK = 75;
+/** Half size of a counter at middle zoom, in hex widths. */
+const COUNTER_HALF = 0.42;
+/** Distances of a name that stands away from its place, in CSS pixels, and the directions. */
+const AWAY_PX = [30, 48, 68];
+const AWAY_ANGLES = [90, 45, 135, 270, 315, 225].map((degrees) => (degrees * Math.PI) / 180);
+/** A name further than this from the edge of its symbol or counter has a line. */
+const LEADER_GAP_PX = 12;
 
 const VERTEX = /* glsl */ `
 in vec2 aAt;
@@ -65,7 +74,7 @@ out vec2 vUv;
 out float vAlpha;
 void main() {
   // A symbol goes up only at near zoom. Before that the counter covers it.
-  float t = aState.x < 0.0 ? smoothstep(${SHIFT_FROM.toFixed(1)}, ${SHIFT_TO.toFixed(1)}, uPx)
+  float t = aState.x < 0.0 ? 1.0
     : aState.x > 0.0 ? smoothstep(${NEAR_FROM.toFixed(1)}, ${(1.15 * NEAR_FROM).toFixed(1)}, uPx) : 0.0;
   vec2 offset = mix(aOffset.xy, vec2(0.0, aOffset.z + aState.x * uPx), t);
   vec4 clip = projectionMatrix * viewMatrix * vec4(aAt, 0.0, 1.0);
@@ -287,6 +296,10 @@ function placeText(g: CanvasRenderingContext2D, place: Place) {
   };
 }
 
+export function createLabelMaterial(shared: SharedUniforms): ShaderMaterial {
+  return createLayerMaterial(shared, { uAtlas: { value: null } }, VERTEX, FRAGMENT);
+}
+
 export class LabelLayer {
   /** Symbols go under the counters. Names go over them. */
   readonly symbols: Mesh<InstancedBufferGeometry, ShaderMaterial>;
@@ -296,9 +309,11 @@ export class LabelLayer {
   private readonly material: ShaderMaterial;
   private texture: CanvasTexture | null = null;
   private dpr = 0;
+  private readonly lastOption = new Map<Sprite, number>();
+  private lastPx = 0;
 
   constructor(map: TheatreMap, json: unknown, shared: SharedUniforms) {
-    this.material = createLayerMaterial(shared, { uAtlas: { value: null } }, VERTEX, FRAGMENT);
+    this.material = createLabelMaterial(shared);
     this.createSprites(map, readPlaces(json), readAreas(json));
     this.symbols = createLayerMesh(createQuad(), this.material, LayerOrder.Symbols);
     this.names = createLayerMesh(createQuad(), this.material, LayerOrder.Labels);
@@ -489,20 +504,111 @@ export class LabelLayer {
     }
   }
 
+  /** Offsets of the centre of a name, in order of preference. */
+  private optionsFor(s: Sprite, occupied: boolean, level: DetailLevel, px: number) {
+    const [x, y, z] = s.offset;
+    const isMiddle = occupied && level === 'middle';
+    const base = isMiddle ? { x: 0, y: z - NAME_DROP * px } : { x, y };
+    if (!s.moves) return [base];
+    // The name stands beside the symbol, or beside the counter that covers the symbol.
+    const half = isMiddle ? COUNTER_HALF * px : SYMBOL_SIZE.port.half;
+    const besideX = half + 2 + s.width / 2;
+    const besideY = half + s.height / 2;
+    return [
+      base,
+      { x: 0, y: besideY },
+      { x: 0, y: -besideY },
+      { x: besideX, y: 0 },
+      { x: -besideX, y: 0 },
+      ...AWAY_PX.flatMap((distance) =>
+        AWAY_ANGLES.map((angle) => {
+          const across = Math.cos(angle);
+          return {
+            x: across * (half + distance) + (Math.sign(Math.round(across * 9)) * s.width) / 2,
+            y: Math.sin(angle) * (half + distance),
+          };
+        }),
+      ),
+    ];
+  }
+
   /**
-   * Makes space for the counters. `pixelsPerHex` is the zoom of the counter layout. At far zoom a
-   * minor name goes away when a formation marker covers it.
+   * Makes space for the counters. `px` is the zoom of the counter layout. At far and middle zoom a
+   * name moves to a free position near its place. A minor name with no free position goes away.
+   * Returns the lines from the places to the names that stand away.
    */
-  arrange(index: UnitIndex, counters: readonly CounterSprite[], far: boolean, px: number): void {
-    const covered = (s: Sprite): boolean =>
-      s.rank < KEY_RANK &&
-      counters.some((c) => {
-        const at = hexToWorld(s.hex);
-        const half = c.size / 2;
-        const x = Math.abs((at.x - c.x) * px + s.offset[0] - c.dx);
-        const y = Math.abs((at.y - c.y) * px + s.offset[1] - c.dy);
-        return x < half + s.width / 2 - 3 && y < half + s.height / 2 - 3;
+  arrange(
+    index: UnitIndex,
+    counters: readonly CounterSprite[],
+    captions: readonly Caption[],
+    level: DetailLevel,
+    px: number,
+  ): Leader[] {
+    const occupied = (s: Sprite) => index.at(s.hex).length > 0;
+    // A name keeps its position while units move, but not when the zoom changes.
+    if (px !== this.lastPx) this.lastOption.clear();
+    this.lastPx = px;
+    const chosen = new Map<Sprite, { x: number; y: number } | null>();
+    const leaders: Leader[] = [];
+    if (level !== 'near' && index.units.length > 0) {
+      const unit = level === 'far' ? 1 : px;
+      const box = (x: number, y: number, halfX: number, halfY: number): Box => ({
+        minX: x - halfX,
+        maxX: x + halfX,
+        minY: y - halfY,
+        maxY: y + halfY,
       });
+      const obstacles = [
+        ...counters
+          .filter((c) => !c.blank)
+          .map((c) => {
+            const half = (c.size * unit) / 2 - 1;
+            return box(c.x * px + c.dx * unit, c.y * px + c.dy * unit, half, half);
+          }),
+        ...captions.map((c) =>
+          box(c.marker.x * px + c.dx, c.marker.y * px + c.dy, c.width / 2, CAPTION_PX / 2),
+        ),
+      ];
+      const sprites = this.nameSprites
+        .filter((s) => {
+          // A name comes in at a step. A name that fades in would have a line with no text.
+          const shows = s.from <= px * 1.03;
+          if (!shows) chosen.set(s, null);
+          return shows && s.to >= px;
+        })
+        .sort((a, b) => b.rank - a.rank);
+      const names = sprites.map((s) => ({
+        ...hexToWorld(s.hex),
+        width: s.width,
+        height: s.height,
+        isKey: s.rank >= KEY_RANK && s.moves,
+        options: this.optionsFor(s, occupied(s), level, px),
+        last: this.lastOption.get(s) ?? -1,
+      }));
+      avoidCounters(names, obstacles, px).forEach((option, i) => {
+        const sprite = sprites[i]!;
+        const name = names[i]!;
+        this.lastOption.set(sprite, option);
+        const to = name.options[option] ?? null;
+        chosen.set(sprite, to);
+        if (!to || option === 0) return;
+        const gapX = Math.max(0, Math.abs(to.x) - name.width / 2);
+        const gapY = Math.max(0, Math.abs(to.y) - name.height / 2);
+        const inner = occupied(sprite) && level === 'middle' ? COUNTER_HALF * px : 4;
+        if (Math.hypot(gapX, gapY) < inner + LEADER_GAP_PX) return;
+        // The line goes to the nearest point of the name.
+        const near = { x: Math.sign(to.x) * gapX, y: Math.sign(to.y) * gapY };
+        leaders.push({ x: name.x, y: name.y, from: { x: 0, y: 0 }, to: near });
+      });
+    }
+    const offsets = this.names.geometry.getAttribute('aOffset');
+    if (offsets) {
+      this.nameSprites.forEach((s, i) => {
+        const to = chosen.get(s);
+        offsets.setXY(i, to?.x ?? s.offset[0], to?.y ?? s.offset[1]);
+      });
+      offsets.needsUpdate = true;
+    }
     const write = (
       mesh: LabelLayer['names'],
       sprites: readonly Sprite[],
@@ -513,16 +619,20 @@ export class LabelLayer {
       sprites.forEach((s, i) => state.setXY(i, ...read(s)));
       state.needsUpdate = true;
     };
-    const occupied = (s: Sprite) => index.at(s.hex).length > 0;
+    const drops = (s: Sprite) =>
+      s.moves &&
+      occupied(s) &&
+      (level === 'near' || (level === 'middle' && (this.lastOption.get(s) ?? 0) === 0));
     write(this.names, this.nameSprites, (s) => [
-      s.moves && occupied(s) ? -NAME_DROP : 0,
-      far && covered(s) ? 0 : 1,
+      drops(s) ? -NAME_DROP : 0,
+      chosen.get(s) === null ? 0 : 1,
     ]);
     write(this.symbols, this.symbolSprites, (s) => [
       occupied(s) ? SYMBOL_RISE : 0,
       // A dot with no name beside it says nothing.
-      !far && occupied(s) && s.width < 13 ? 0 : 1,
+      level !== 'far' && occupied(s) && s.width < 13 ? 0 : 1,
     ]);
+    return leaders;
   }
 
   get textureBytes(): number {
@@ -536,13 +646,4 @@ export class LabelLayer {
     this.material.dispose();
     this.texture?.dispose();
   }
-}
-
-/** A square from 0 to 1. */
-export function createQuad(): InstancedBufferGeometry {
-  const geometry = new InstancedBufferGeometry();
-  const corners = new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]);
-  geometry.setAttribute('position', new BufferAttribute(corners, 3));
-  geometry.setIndex([0, 1, 2, 0, 2, 3]);
-  return geometry;
 }

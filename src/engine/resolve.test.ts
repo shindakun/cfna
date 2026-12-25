@@ -4,7 +4,7 @@ import { resolveWindow } from './resolve';
 import { createGame } from './scenario';
 import { hashState } from './serialize';
 import { buildTestScenario } from './testScenario';
-import { type GameState, Posture, type SeatId } from './types';
+import { type GameState, MarchMode, Posture, type SeatId } from './types';
 
 const seed = new Uint8Array(32).fill(7);
 const newGame = (battleWeek = false) =>
@@ -21,7 +21,8 @@ test('an empty window advances the calendar and hashes each day', () => {
   expect(dayHashes.at(-1)).toEqual(hashState(after));
   expect(events.at(0)).toEqual({ type: 'window-started', day: 0, window: 0 });
   expect(events.at(-1)).toEqual({ type: 'window-ended', day: 6, window: 0 });
-  expect(events).toHaveLength(16);
+  // Each day has 2 events. The units take the hexes around them on the first day.
+  expect(events.filter((event) => event.type !== 'control-changed')).toHaveLength(16);
 });
 
 test('it does not change its arguments and gives the same result again', () => {
@@ -36,7 +37,8 @@ test('it does not change its arguments and gives the same result again', () => {
 });
 
 test('orders stay in force until the seat changes them', () => {
-  const path = [0, 0, 5] as const;
+  // Foot units need 250 minutes for each hex and march 360 in a day: 10 hexes in a week.
+  const path = [0, 0, 5, 5, 4, 4, 5, 5, 3, 3, 3, 3] as const;
   const first = run(newGame(), [
     0,
     {
@@ -47,17 +49,16 @@ test('orders stay in force until the seat changes them', () => {
     },
   ]);
   expect(first.events.slice(1, 3)).toEqual([
-    { type: 'move-ordered', day: 0, unit: 3, path },
+    { type: 'move-ordered', day: 0, unit: 3, path, mode: MarchMode.Tactical },
     { type: 'posture-changed', day: 0, unit: 3, from: Posture.Hold, to: Posture.Probe },
   ]);
   // No seat sends orders. Each seat keeps its standing orders.
   const second = run(first.state);
-  expect(findStanding(second.state, OrderType.Move, 3)).toMatchObject({ path });
+  expect(findStanding(second.state, OrderType.Move, 3)).toBeUndefined();
   expect(second.state.units.get(3)!.posture).toBe(Posture.Probe);
-  // M1 has no movement rules. The unit stays in its hex.
-  expect(second.state.units.get(3)!.hex).toBe(newGame().units.get(3)!.hex);
+  expect(findStanding(first.state, OrderType.Move, 3)).toMatchObject({ path: [3, 3] });
 
-  const third = run(second.state, [0, { orders: [{ type: OrderType.Move, unit: 3, path: [] }] }]);
+  const third = run(first.state, [0, { orders: [{ type: OrderType.Move, unit: 3, path: [] }] }]);
   expect(third.state.standing).toEqual([]);
 });
 
@@ -77,6 +78,7 @@ test('an illegal order has no effect and gives an event', () => {
     seat: 1,
     orderType: OrderType.Posture,
     unit: 106,
+    formation: 0,
     code: 'not-owner',
   });
 });

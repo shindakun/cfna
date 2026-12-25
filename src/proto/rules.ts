@@ -6,6 +6,11 @@ export interface RulesState {
   readonly state: Uint8Array;
   /** SHA-256 of the canonical state, 32 bytes. */
   readonly hash: Uint8Array;
+  /**
+   * True when the game ended with this state. The session then opens no new window. It must be a pure
+   * function of the state, because each client must stop at the same window.
+   */
+  readonly over?: boolean;
 }
 
 export interface SeatOrders {

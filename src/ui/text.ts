@@ -1,6 +1,6 @@
 // The page takes the id tables only. The rules engine loads in the worker.
-import { Echelon, Nation, Posture, UnitKind } from '../engine/types';
-import type { Order } from '../engine/index';
+import { Echelon, MarchMode, Mobility, Nation, Posture, UnitKind } from '../engine/types';
+import type { EnemyContact } from '../engine/index';
 import type { CalendarDate, GameModel, GameView, MessageLine, SeatPlan, Side } from './model';
 
 /** Text for the screens. Players read seat and window numbers from 1. */
@@ -70,6 +70,27 @@ export const POSTURE_NAMES: Record<Posture, string> = {
   [Posture.FallBackIfPressed]: 'Fall back if pressed',
 };
 
+export const MARCH_NAMES: Record<MarchMode, string> = {
+  [MarchMode.Tactical]: 'Tactical move',
+  [MarchMode.March]: 'March column',
+  [MarchMode.Forced]: 'Forced march',
+};
+
+export const MARCH_HINTS: Record<MarchMode, string> = {
+  [MarchMode.Tactical]: 'Ready to fight. Slow, off the road.',
+  [MarchMode.March]: 'In column. Fast on roads and tracks.',
+  [MarchMode.Forced]: 'More hours in each day. It adds fatigue.',
+};
+
+export const POSTURE_HINTS: Record<Posture, string> = {
+  [Posture.Assault]: 'Ready to attack.',
+  [Posture.Probe]: 'Tests the enemy.',
+  [Posture.Hold]: 'Defends its hex.',
+  [Posture.HoldAtAllCosts]: 'Defends its hex and does not leave.',
+  [Posture.Screen]: 'Watches and delays. It does not stop the enemy.',
+  [Posture.FallBackIfPressed]: 'Delays, then goes back.',
+};
+
 /** The order of docs/rules/00-kernel.md section 1.2. */
 export const TERRAIN_NAMES = [
   'Sea',
@@ -121,6 +142,39 @@ export function count(number: number, one: string, many = `${one}s`): string {
   return `${number} ${number === 1 ? one : many}`;
 }
 
+export function hoursText(hours: number): string {
+  if (hours >= 24 && hours % 24 === 0) return count(hours / 24, 'day');
+  return hours > 48
+    ? `${count(Math.floor(hours / 24), 'day')} and ${count(hours % 24, 'hour')}`
+    : count(hours, 'hour');
+}
+
+/** A moment on the clock of this device. */
+export function momentText(milliseconds: number): string {
+  const date = new Date(milliseconds);
+  const two = (value: number): string => String(value).padStart(2, '0');
+  const day = { year: date.getFullYear(), month: date.getMonth() + 1, day: date.getDate() };
+  return `${dateText(day)}, ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+export const MOBILITY_NAMES: Record<Mobility, string> = {
+  [Mobility.Foot]: 'On foot',
+  [Mobility.Motorised]: 'Motorised',
+  [Mobility.ArmouredCar]: 'Armoured cars',
+  [Mobility.Tracked]: 'Tracked',
+};
+
+/** When the side saw the contact. `today` is the day index of the next day. */
+export function seenText(contact: EnemyContact, today: number): string {
+  const days = today - contact.day;
+  return contact.current || days <= 1 ? 'In sight now' : `Not in sight. Last seen ${days} days ago`;
+}
+
+/** "Enemy infantry (Italy)". A contact always has a kind and a nation. */
+export function contactName(contact: Pick<EnemyContact, 'kind' | 'nation'>): string {
+  return `Enemy ${KIND_NAMES[contact.kind].toLowerCase()} (${NATION_NAMES[contact.nation]})`;
+}
+
 /** "seat 2", "seats 1 and 3", "seats 1, 2 and 3". */
 export function seatList(seats: readonly number[]): string {
   const names = seats.map((seat) => String(seat + 1));
@@ -134,11 +188,13 @@ export function hexText(hex: { readonly col: number; readonly row: number }): st
 }
 
 export function windowText(model: GameModel): string {
+  // No window is open after the end.
+  if (model.view?.over) return count(model.status.window, 'window');
   return `Window ${model.status.window + 1}`;
 }
 
 export function weekText(view: GameView): string {
-  if (view.over) return `The scenario is over`;
+  if (view.over) return count(view.weeks, 'week');
   return `Week ${view.week} of ${view.weeks}, ${count(view.windowDays, 'day')}`;
 }
 
@@ -150,12 +206,6 @@ export function phaseText(model: GameModel): string {
 
 export function commandsText(plan: SeatPlan): string {
   return plan.commands.join(', ');
-}
-
-export function standingText(order: Order): string {
-  return 'path' in order
-    ? `Move ${count(order.path.length, 'hex', 'hexes')}`
-    : `Posture: ${POSTURE_NAMES[order.posture]}`;
 }
 
 /** First 16 digits in groups of four. Players read them to each other. */

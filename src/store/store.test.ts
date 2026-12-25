@@ -5,9 +5,9 @@ import { decodeMessage } from '../proto/messages';
 import { decodeSecrets, decodeSnapshot, encodeSecrets, encodeSnapshot } from '../proto/records';
 import { Session } from '../proto/session';
 import { client, commitAll, startGame, sync, testRandom } from '../proto/testkit';
-import { IndexedDbStore } from './indexeddb';
+import { IndexedDbStore, StoreVersionError } from './indexeddb';
 import { MemoryStore } from './memory';
-import { GameExistsError, decodeSave, exportSave, importSave } from './store';
+import { GameExistsError, decodeSave, encodeSave, exportSave, importSave } from './store';
 import type { GameRecord, GameStore } from './store';
 
 const random = testRandom('store');
@@ -218,5 +218,43 @@ describe('save file', () => {
     expect(equalBytes(changed, file)).toBe(false);
     expect(code(changed)).toBe('malformed');
     await expect(exportSave(store, 'zz')).rejects.toThrow('no game');
+  });
+});
+
+describe('hostile and old data', () => {
+  it('keeps two copies of one message id under their keys', async () => {
+    const store = await openFake();
+    const game = record('aa');
+    const id = 'ab'.repeat(32);
+    const messages = [message(id), message(`${id}:${'cd'.repeat(16)}`)];
+    await store.save({ game, messages });
+    const other = await openFake();
+    await importSave(other, await exportSave(store, 'aa'));
+    expect(await other.getMessages('aa')).toEqual(messages);
+  });
+
+  it('exports and imports a game with a name that the wire format refuses', () => {
+    const game = { ...record('aa'), name: `a\u202eb\n${'\u00e9'.repeat(200)}` };
+    const { game: read } = decodeSave(encodeSave({ game, messages: [], snapshots: [] }));
+    expect(read.name).toBe(`ab${'\u00e9'.repeat(127)}`);
+  });
+
+  it('refuses a game id that is not hex, and a time that is not a number', () => {
+    const save = (change: Partial<GameRecord>) =>
+      encodeSave({ game: { ...record('aa'), ...change }, messages: [], snapshots: [] });
+    expect(() => decodeSave(save({ gameId: '../x' }))).toThrow('game id');
+    expect(() => decodeSave(save({ updatedAt: Number.NaN }))).toThrow('time');
+  });
+
+  it('says so when a newer build made the database', async () => {
+    const factory = new IDBFactory();
+    await new Promise((resolve) => {
+      const request = factory.open('cfna', 99);
+      request.onsuccess = () => {
+        request.result.close();
+        resolve(null);
+      };
+    });
+    await expect(openFake(factory)).rejects.toThrow(StoreVersionError);
   });
 });

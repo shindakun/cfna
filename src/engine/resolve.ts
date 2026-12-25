@@ -3,11 +3,22 @@ import { sortedKeys } from './bytes';
 import { advanceDay, windowLength } from './calendar';
 import type { GameEvent } from './events';
 import { findMap } from './map';
-import { type Order, OrderType, type Orders, mergeStanding, validateOrders } from './orders';
+import {
+  type MoveOrder,
+  type Order,
+  OrderType,
+  type Orders,
+  findMove,
+  mergeStanding,
+  orderFormation,
+  orderUnit,
+  validateOrders,
+} from './orders';
 import { SEED_BYTES } from './rng';
 import { cloneState, hashState } from './serialize';
 import { DAY_STEPS, type StepContext } from './steps';
-import type { GameState, SeatId } from './types';
+import { type GameState, MarchMode, type SeatId } from './types';
+import { type Transfer, applyTransfers } from './units';
 import { RULES_VERSION } from './version';
 
 export interface Resolution {
@@ -51,7 +62,7 @@ export function resolveWindow(
   const window = calendar.windowIndex;
 
   emit({ type: 'window-started', day: calendar.dayIndex, window });
-  applyOrders(state, orders, emit);
+  const transfers = applyOrders(state, orders, emit);
 
   for (let i = 1; i <= days; i++) {
     const day = calendar.dayIndex;
@@ -59,7 +70,12 @@ export function resolveWindow(
     emit({ type: 'day-started', day });
     for (const step of DAY_STEPS) step(context);
     advanceDay(calendar);
-    if (i === days) calendar.windowIndex += 1;
+    if (i === days) {
+      calendar.windowIndex += 1;
+      for (const { formation, from, seat: to, units } of applyTransfers(state, transfers)) {
+        emit({ type: 'formation-transferred', day, formation, from, to, units });
+      }
+    }
     dayHashes.push(hashState(state));
     emit({ type: 'day-ended', day });
   }
@@ -68,14 +84,18 @@ export function resolveWindow(
   return { state, events, dayHashes };
 }
 
-/** Puts the legal orders of all seats into the state, in seat order. */
+/**
+ * Puts the legal orders of all seats into the state, in seat order. Returns the transfers. They
+ * take effect after the last day of the window.
+ */
 function applyOrders(
   state: GameState,
   ordersBySeat: ReadonlyMap<SeatId, Orders>,
   emit: (event: GameEvent) => void,
-): void {
+): Transfer[] {
   const day = state.calendar.dayIndex;
   const legal: Order[] = [];
+  const transfers: Transfer[] = [];
   for (const seat of sortedKeys(ordersBySeat)) {
     const orders = ordersBySeat.get(seat)!;
     const issues = new Map(
@@ -83,20 +103,29 @@ function applyOrders(
     );
     orders.orders.forEach((order, index) => {
       const code = issues.get(index);
-      if (code === undefined) legal.push(order);
-      else {
-        const { type: orderType, unit } = order;
-        emit({ type: 'order-rejected', day, seat, orderType, unit, code });
-      }
+      if (code !== undefined) {
+        const { type: orderType } = order;
+        const [unit, formation] = [orderUnit(order), orderFormation(order)];
+        emit({ type: 'order-rejected', day, seat, orderType, unit, formation, code });
+      } else if (order.type === OrderType.BattleWeek) {
+        state.calendar.nextBattleWeek = true;
+        emit({ type: 'battle-week-declared', day, seat });
+      } else if (order.type === OrderType.Transfer) transfers.push(order);
+      else if (order.type === OrderType.Move) {
+        legal.push({ ...order, mode: order.mode ?? MarchMode.Tactical });
+      } else legal.push(order);
     });
   }
 
+  for (const order of legal) if (order.type === OrderType.Move) keepMinutes(state, order);
   state.standing = mergeStanding(state.standing, legal);
   for (const order of legal) {
     switch (order.type) {
-      case OrderType.Move:
-        emit({ type: 'move-ordered', day, unit: order.unit, path: order.path });
+      case OrderType.Move: {
+        const { unit, path, mode = MarchMode.Tactical } = order;
+        emit({ type: 'move-ordered', day, unit, path, mode });
         break;
+      }
       case OrderType.Posture: {
         const unit = state.units.get(order.unit)!;
         if (unit.posture !== order.posture) {
@@ -113,4 +142,10 @@ function applyOrders(
       }
     }
   }
+  return transfers;
+}
+
+/** A unit keeps its saved minutes only when the new move starts in the same direction. */
+function keepMinutes(state: GameState, order: MoveOrder): void {
+  if (findMove(state, order.unit)?.path[0] !== order.path[0]) state.marchMinutes.delete(order.unit);
 }

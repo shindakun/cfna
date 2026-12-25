@@ -1,4 +1,5 @@
-import { equalBytes, fromHex, toHex } from './bytes';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { concat, equalBytes, fromHex, toHex } from './bytes';
 import {
   HASH_BYTES,
   SALT_BYTES,
@@ -15,6 +16,7 @@ import { ProtoError, explain } from './errors';
 import type { DecodeCode, MessageCode, ProtoCode } from './errors';
 import {
   HOST,
+  MAX_ORDERS_BYTES,
   MAX_WINDOW,
   checkSeats,
   decodeBundle,
@@ -37,8 +39,10 @@ import type {
 } from './messages';
 import { MessagePool, isKind } from './pool';
 import type { Entry } from './pool';
+import { DIGEST_BYTES } from './records';
 import type { HistoryEntry, PendingOrders, Secrets, Snapshot } from './records';
 import type { RulesPort, RulesState } from './rules';
+import type { SignatureCheck, SignatureVerifier } from './verifier';
 
 export interface ClientPorts {
   readonly rules: RulesPort;
@@ -47,6 +51,25 @@ export interface ClientPorts {
   /** Local time in milliseconds. */
   readonly now?: () => number;
   readonly random?: RandomBytes;
+  /**
+   * Checks the signatures of a batch before the session reads it, for example in a worker. With no
+   * verifier the session checks each signature on its own thread. It also does that for a result
+   * that the verifier did not give.
+   */
+  readonly verifier?: SignatureVerifier;
+}
+
+/** One message of the exported log. */
+export interface LogEntry {
+  readonly bytes: Uint8Array;
+  readonly id: string;
+  /**
+   * A key for a store. Two copies of one content with different signatures have one id. The key of a
+   * verified message is its id. The key of an unverified message also names the signature.
+   */
+  readonly key: string;
+  /** False while the message waits for a roster or a reseat that shows its key. */
+  readonly verified: boolean;
 }
 
 /**
@@ -112,7 +135,13 @@ export interface SessionStatus {
   /** Closed windows whose result a later message changes. Call `rebuild`. */
   readonly changedWindows: readonly number[];
   readonly evidence: number;
+  /** Messages that wait for a key. `exportLog` includes them. */
   readonly unverified: number;
+  /**
+   * The rules engine reported the end of the game. No seat has to post a message, and the session
+   * accepts none for `window`. The session always sets this field.
+   */
+  readonly over?: boolean;
 }
 
 interface Verdict {
@@ -126,7 +155,27 @@ const reject = (code: MessageCode): Verdict => ({ status: 'rejected', code });
 const hold = (code: MessageCode): Verdict => ({ status: 'held', code });
 
 const HOUR = 3_600_000;
+/**
+ * Limits against a player who floods the log. A message over a limit gets `log-full`, and the
+ * session does not keep it. No limit applies to a message that counts now, so an honest client can
+ * always take that message later.
+ */
 const MAX_UNVERIFIED = 256;
+const MAX_UNVERIFIED_PER_SENDER = 64;
+const MAX_UNVERIFIED_BYTES = 8 * 1024 * 1024;
+const MAX_LATE_EVIDENCE = 64;
+/** Two commits for one state are the full proof. */
+const MAX_COMMITS = 2;
+const MAX_EARLY_REVEALS = 4;
+/** Commits or reveals of one seat in one window, for states that are not the current state. */
+const MAX_OTHER_STATES = 8;
+const MAX_PROPOSALS = 8;
+const MAX_CONSENTS = 16;
+const MAX_JOINS_IN_BATCH = 32;
+const MAX_JOINS = 256;
+/** Bad signatures that the session checks in one batch. Each check takes about 2 ms. */
+const MAX_BAD_SIGNATURES = 300;
+const VERIFY_CHUNK = 128;
 const ZERO_HASH = new Uint8Array(HASH_BYTES);
 
 /** Order for a batch: keys first, then authority, then turn messages. */
@@ -161,7 +210,7 @@ export class Session {
   readonly gameId: Uint8Array;
   readonly setup: GameSetup;
   private readonly invite: Entry<'INVITE'>;
-  private readonly ports: Required<ClientPorts>;
+  private readonly ports: ClientPorts & Required<Omit<ClientPorts, 'verifier'>>;
 
   private readonly pool = new MessagePool();
   /** Second messages for a closed window. They count for nothing, so the exported log omits them. */
@@ -183,8 +232,15 @@ export class Session {
   private position: Uint8Array = ZERO_HASH;
   private history: HistoryEntry[] = [];
   private changed = new Set<number>();
-  /** While a restore runs: closed windows below this number come from the local store. */
-  private trustBefore = 0;
+  /** While a restore runs: digests of the messages that this client checked before. */
+  private trusted = new Set<string>();
+  /** Results of signature checks, by message object and key. */
+  private readonly checks = new WeakMap<SignedMessage, Map<string, boolean>>();
+  /** Results of the injected verifier for the current batch. */
+  private readonly prechecked = new Map<string, boolean>();
+  private readonly digests = new WeakMap<SignedMessage, Uint8Array>();
+  private batchSize = 1;
+  private badLeft = Infinity;
   private queue: Promise<unknown> = Promise.resolve();
 
   private constructor(invite: SignedMessage, ports: ClientPorts) {
@@ -223,6 +279,8 @@ export class Session {
     const header = { gameId, rulesVersion: ports.rulesVersion, window: 0, sender: HOST };
     const session = new Session(signMessage({ ...header, ...body }, host.privateKey), ports);
     session.hostKey = host.privateKey;
+    // The decoder has the limits. This call stops an invite that other clients refuse.
+    decodeMessage(session.invite.bytes);
     return session;
   }
 
@@ -234,8 +292,8 @@ export class Session {
 
   /**
    * Builds a session from a message log, with the private data and a snapshot when they exist.
-   * A snapshot must come from the local store or from the save file of the player. With a snapshot,
-   * the session does not check the signatures of closed windows again.
+   * A snapshot must come from the local store or from the save file of the player. The snapshot
+   * names the messages whose signatures this client checked. The session checks all others.
    */
   static async restore(
     saved: {
@@ -260,19 +318,25 @@ export class Session {
       if (!equalBytes(snapshot.gameId, session.gameId)) throw new ProtoError('wrong-game');
       session.window = snapshot.window;
       session.openedAt = snapshot.openedAt;
-      session.current = { state: snapshot.state, hash: snapshot.engineHash };
+      session.current = {
+        state: snapshot.state,
+        hash: snapshot.engineHash,
+        over: snapshot.over === true,
+      };
       session.history = [...snapshot.history];
-      session.trustBefore = snapshot.window;
+      const verified = toHex(snapshot.verified ?? new Uint8Array(0));
+      for (let at = 0; at < verified.length; at += 2 * DIGEST_BYTES) {
+        session.trusted.add(verified.slice(at, at + 2 * DIGEST_BYTES));
+      }
     }
-    await session.receiveMany(saved.messages);
-    session.trustBefore = 0;
+    await session.takeBatch(saved.messages, false);
+    session.trusted = new Set();
     return session;
   }
 
   /** Replays the full log from window 0. The result is the same on each client with the same log. */
   async rebuild(): Promise<Session> {
-    const messages = [...this.exportLog(), ...[...this.unverified.values()].map((m) => m.bytes)];
-    return Session.restore({ messages, secrets: this.secrets() }, this.ports);
+    return Session.restore({ messages: this.exportLog(), secrets: this.secrets() }, this.ports);
   }
 
   // Export
@@ -281,15 +345,27 @@ export class Session {
     return this.invite;
   }
 
-  /** All messages in a stable order: the log and the evidence. */
+  /**
+   * All messages in a stable order: the log, the evidence, and the messages that wait for
+   * verification. `logEntries` shows which messages wait.
+   */
   exportLog(): Uint8Array[] {
-    return this.pool
-      .all()
-      .sort(compareEntries)
-      .map((entry) => entry.bytes);
+    return this.logEntries().map((entry) => entry.bytes);
   }
 
-  /** One bundle with all messages, or with the messages from one window onward. */
+  /** The same messages in the same order as `exportLog`, with a mark on each unverified message. */
+  logEntries(): LogEntry[] {
+    const parked = new Set(this.unverified.values());
+    return [...this.pool.all(), ...parked].sort(compareEntries).map((entry): LogEntry => {
+      const { bytes, id } = entry;
+      const verified = !parked.has(entry);
+      return { bytes, id, key: verified ? id : storeKey(entry), verified };
+    });
+  }
+  /**
+   * One bundle with all verified messages, or with those from one window onward. A message that
+   * waits for verification can be false, so this client does not pass it on.
+   */
   exportBundle(fromWindow?: number): Uint8Array {
     const entries = this.pool.all().sort(compareEntries);
     const chosen =
@@ -322,6 +398,13 @@ export class Session {
       engineHash: this.current.hash,
       openedAt: this.openedAt,
       history: this.history,
+      over: this.isOver,
+      verified: concat(
+        ...this.pool
+          .all()
+          .filter((entry) => this.isSeatMessage(entry) && entry.message.window < this.window)
+          .map((entry) => this.digestOf(entry)),
+      ),
     };
   }
 
@@ -344,6 +427,11 @@ export class Session {
 
   get rulesState(): RulesState | null {
     return this.current;
+  }
+
+  /** The rules engine reported the end of the game. */
+  get isOver(): boolean {
+    return this.current?.over === true;
   }
 
   get resolvedWindows(): readonly HistoryEntry[] {
@@ -373,6 +461,11 @@ export class Session {
 
   /** Takes all messages first, then moves the game forward. Results follow the input order. */
   receiveMany(messages: readonly Uint8Array[]): Promise<Report> {
+    return this.takeBatch(messages, true);
+  }
+
+  /** `limited` is false for the log of this client. Its messages passed the limits before. */
+  private takeBatch(messages: readonly Uint8Array[], limited: boolean): Promise<Report> {
     return this.exclusive(async () => {
       const results = new Array<ReceiveResult>(messages.length);
       const entries: { index: number; entry: SignedMessage }[] = [];
@@ -384,13 +477,17 @@ export class Session {
         }
       });
       entries.sort((a, b) => compareEntries(a.entry, b.entry));
+      this.batchSize = messages.length;
+      this.badLeft = limited ? MAX_BAD_SIGNATURES : Infinity;
+      await this.precheck(entries.map(({ entry }) => entry));
       for (const { index, entry } of entries) results[index] = describe(entry, this.take(entry));
+      this.prechecked.clear();
+      this.badLeft = Infinity;
       for (const window of [...this.changed]) this.checkHistory(window);
       const rewound = this.rewind();
       return { results, rewound, ...(await this.advance()) };
     });
   }
-
   // Lobby actions
 
   /** Asks for a seat with a new key pair. The same call asks for a seat that needs a new holder. */
@@ -402,10 +499,11 @@ export class Session {
       keys.privateKey,
     );
     // The decoder has the text limits. This call stops a name that other clients refuse.
-    decodeMessage(entry.bytes);
+    const join = decodeMessage(entry.bytes);
     this.seatKeys.push({ seat, ...keys });
-    this.take(entry);
-    return entry;
+    this.batchSize = 1;
+    this.take(join);
+    return join;
   }
 
   /** All JOIN messages for a seat, in id order. */
@@ -438,7 +536,8 @@ export class Session {
   /** Seals the orders of one own seat. Save the secrets before you post the message. */
   createCommit(seat: SeatId, orders: Uint8Array): Promise<Report> {
     return this.act(() => {
-      this.requireRoster();
+      this.requireOpenWindow();
+      if (orders.length > MAX_ORDERS_BYTES) throw new ProtoError('too-large');
       const key = this.ownKey(seat, this.window);
       if (this.proxyFor(seat) !== null) throw new ProtoError('proxy-counts');
       if (this.commitFor(seat) !== 'missing') throw new ProtoError('already-committed');
@@ -465,7 +564,8 @@ export class Session {
     alsoAbsent: readonly SeatId[] = [],
   ): Promise<Report> {
     return this.act(() => {
-      this.requireRoster();
+      this.requireOpenWindow();
+      if (orders !== null && orders.length > MAX_ORDERS_BYTES) throw new ProtoError('too-large');
       this.seatSpec(target);
       this.requireWaitOver();
       const own = this.ownAuthority(target);
@@ -476,7 +576,10 @@ export class Session {
       if (author === undefined || author === null) throw new ProtoError('not-your-seat');
       const revealsOut = this.anyReveal();
       if (revealsOut && orders !== null) throw new ProtoError('reveals-out');
-      if (!revealsOut) {
+      // A seat can reveal too early. That must not stop a proxy for a seat that sent nothing.
+      const sent = this.commitFor(target) !== 'missing';
+      const mode = orders !== null ? 'orders' : revealsOut && sent ? 'withheld' : 'standing';
+      if (mode !== 'withheld') {
         const missing = this.seatIds().filter(
           (seat) =>
             seat !== target &&
@@ -487,13 +590,15 @@ export class Session {
         if (missing.length > 0)
           throw new ProtoError('seats-missing', `seats ${missing.join(', ')}`);
       }
-      if (this.revealFor(target) !== null) throw new ProtoError('seat-active');
+      if (this.revealFor(target) !== null && !this.marksUnknownProxy(target)) {
+        throw new ProtoError('seat-active');
+      }
       return [
         this.sign(author, this.ownKey(author, this.window), {
           kind: 'PROXY',
           stateHash: this.position,
           target,
-          mode: orders !== null ? 'orders' : revealsOut ? 'withheld' : 'standing',
+          mode,
           salt: orders === null ? new Uint8Array(SALT_BYTES) : this.ports.random(SALT_BYTES),
           orders: orders === null ? new Uint8Array(0) : orders.slice(),
         }),
@@ -513,16 +618,26 @@ export class Session {
         if (!equalBytes(target.message.stateHash, this.position)) {
           throw new ProtoError('state-mismatch');
         }
+        this.requireOpenWindow();
         this.requireWaitOver();
-        if (target.message.mode === 'withheld') {
-          if (this.revealFor(target.message.target) !== null) throw new ProtoError('seat-active');
-        } else if (this.anyReveal()) {
+        const consenter = this.consenterOf(target);
+        const { mode, target: seat } = target.message;
+        if (mode === 'withheld') {
+          if (this.revealFor(seat) !== null && !this.marksUnknownProxy(seat)) {
+            throw new ProtoError('seat-active');
+          }
+        } else if (
+          mode === 'orders'
+            ? this.anyReveal()
+            : consenter !== null && this.releasedMask(consenter) !== null
+        ) {
           throw new ProtoError('reveals-out');
         }
-        const consenter = this.consenterOf(target);
         needed = consenter === null ? [] : [consenter];
       } else if (isKind(target, 'RESEAT')) {
-        if (this.hasCommitAt(target.message.target, target.message.fromWindow)) {
+        const { target: seat, fromWindow } = target.message;
+        const reopens = fromWindow === this.window && this.canReplaceNow(seat);
+        if (this.hasCommitAt(seat, fromWindow) && !reopens) {
           throw new ProtoError('seat-active');
         }
         needed = this.reseatConsenters(target.message.target);
@@ -556,7 +671,10 @@ export class Session {
         kind: 'RESEAT',
         stateHash: this.position,
         target,
-        fromWindow: this.hasCommitAt(target, this.window) ? this.window + 1 : this.window,
+        fromWindow:
+          this.hasCommitAt(target, this.window) && !this.canReplaceNow(target)
+            ? this.window + 1
+            : this.window,
         entry: entryFromJoin(join),
       };
       if (this.hostKey !== null) return [this.sign(HOST, this.hostKey, body)];
@@ -569,8 +687,12 @@ export class Session {
   // Status
 
   status(): SessionStatus {
-    const seats = this.setup.seats.map((spec, seat) => this.seatStatus(seat, spec));
-    const revealing = this.roster !== null && this.sealed();
+    const over = this.isOver;
+    const seats = this.setup.seats.map((spec, seat): SeatStatus => {
+      const status = this.seatStatus(seat, spec);
+      return over ? { ...status, proposals: [], waitingFor: null } : status;
+    });
+    const revealing = this.roster !== null && !over && this.sealed();
     return {
       gameId: toHex(this.gameId),
       phase: this.roster === null ? 'lobby' : revealing ? 'reveal' : 'commit',
@@ -582,6 +704,7 @@ export class Session {
       changedWindows: [...this.changed].sort((a, b) => a - b),
       evidence: this.pool.evidenceCount + this.lateEvidence.size,
       unverified: this.unverified.size,
+      over,
     };
   }
 
@@ -663,8 +786,12 @@ export class Session {
         return this.takeJoin(entry as Entry<'JOIN'>);
       case 'ROSTER':
         return this.takeRoster(entry as Entry<'ROSTER'>);
-      default:
-        return this.takeSeatMessage(entry);
+      default: {
+        const verdict = this.takeSeatMessage(entry);
+        // The log keeps the message: a late agreement can open the last window again.
+        const late = this.isOver && message.window >= this.window && message.kind !== 'RESEAT';
+        return late && verdict.status !== 'rejected' ? reject('game-over') : verdict;
+      }
     }
   }
 
@@ -672,13 +799,21 @@ export class Session {
     const { sender: seat, publicKey, window } = entry.message;
     if (seat >= this.setup.seats.length) return reject('unknown-seat');
     if (window !== 0) return reject('wrong-window');
-    if (!verifyBytes(entry.unsigned, entry.signature, publicKey)) return reject('bad-signature');
     const others = this.pool.of('JOIN');
+    const rivals = others.filter((other) => other.message.sender === seat).length;
+    // Any person with the invite can make a JOIN. A link that the player opens alone has more space.
+    if (
+      rivals >= (this.batchSize === 1 ? MAX_JOINS : MAX_JOINS_IN_BATCH) &&
+      this.badLeft < Infinity
+    ) {
+      return reject('log-full');
+    }
+    if (!this.spendCheck(entry, publicKey)) return reject('bad-signature');
     if (others.some((other) => equalBytes(other.message.publicKey, publicKey))) {
       this.pool.add(entry, true);
       return reject('equivocation');
     }
-    const taken = others.some((other) => other.message.sender === seat);
+    const taken = rivals > 0;
     this.pool.add(entry);
     if (this.roster === null) return taken ? hold('seat-taken') : ACCEPTED;
     const holder = this.roster.message.entries[seat];
@@ -689,18 +824,17 @@ export class Session {
     const { message } = entry;
     if (message.sender !== HOST) return reject('not-allowed');
     if (message.window !== 0) return reject('wrong-window');
-    if (!verifyBytes(entry.unsigned, entry.signature, this.invite.message.hostKey)) {
-      return reject('bad-signature');
-    }
+    if (!this.spendCheck(entry, this.invite.message.hostKey)) return reject('bad-signature');
     if (this.roster !== null) {
-      this.pool.add(entry, true);
+      // The exported log omits it. A restart would else select between the two by their ids.
+      this.addLateEvidence(entry);
       return reject('equivocation');
     }
     const keys = new Set(message.entries.map((item) => toHex(item.publicKey)));
     if (
       message.entries.length !== this.setup.seats.length ||
       keys.size !== message.entries.length ||
-      !message.entries.every((item, seat) => validJoin(message, seat, item))
+      !message.entries.every((item, seat) => this.validJoin(message, seat, item))
     ) {
       return reject('bad-roster');
     }
@@ -715,20 +849,23 @@ export class Session {
     const byHost = message.sender === HOST;
     if (byHost && message.kind !== 'RESEAT') return reject('not-allowed');
     if (!byHost && message.sender >= this.setup.seats.length) return reject('unknown-seat');
-    if (this.roster === null) {
-      this.park(entry);
-      return HELD;
-    }
+    if (this.roster === null) return this.park(entry) ? HELD : reject('log-full');
+    if (this.isFull(entry) || this.badLeft <= 0) return reject('log-full');
     if (!this.signedByCurrentHolder(entry)) {
+      this.badLeft -= 1;
       this.park(entry);
       const former =
         !byHost &&
-        this.holders(message.sender).some((holder) =>
-          verifyBytes(entry.unsigned, entry.signature, holder.publicKey),
-        );
-      return reject(former ? 'seat-replaced' : 'bad-signature');
+        this.holders(message.sender).some((holder) => this.verify(entry, holder.publicKey));
+      if (!former) return reject('bad-signature');
+      // The former holder can sign for a reseat that came first. See `refreshReseats`.
+      if (message.kind === 'RESEAT' || message.kind === 'CONSENT') {
+        const verdict = this.refreshReseats();
+        if (this.pool.get(entry.id) !== undefined) return verdict ?? ACCEPTED;
+      }
+      return reject('seat-replaced');
     }
-    this.unverified.delete(copyKey(entry));
+    this.unpark(entry.id);
     switch (message.kind) {
       case 'COMMIT':
         return this.takeCommit(entry as Entry<'COMMIT'>);
@@ -764,13 +901,24 @@ export class Session {
   private takeReveal(entry: Entry<'REVEAL'>): Verdict {
     const { sender: seat, window, stateHash } = entry.message;
     const commits = this.slot('COMMIT', entry);
-    if (commits.length > 0 && !commits.some((commit) => this.matches(entry, commit))) {
-      this.addEvidence(entry);
+    const fits = (reveal: Entry<'REVEAL'>) =>
+      commits.some((commit) => this.matches(reveal, commit));
+    const others = this.slot('REVEAL', entry);
+    if (commits.length > 0 && !fits(entry)) {
+      // One false reveal is the full proof.
+      if (others.every(fits)) this.addEvidence(entry);
       return reject('reveal-mismatch');
     }
-    const rivals = this.slot('REVEAL', entry);
-    if (rivals.some((other) => commits.length === 0 || this.matches(other, commits[0]!))) {
-      this.addEvidence(entry);
+    const rivals = commits.length > 0 ? others.filter(fits) : others;
+    if (rivals.length > 0) {
+      // The two copies can differ in their mask. A cleared bit can void a proxy, also later.
+      const held = rivals.reduce((mask, other) => mask & other.message.proxiedMask, -1);
+      const clearsBit = (held & ~entry.message.proxiedMask) !== 0;
+      if (window < this.window && clearsBit) {
+        this.pool.add(entry, true);
+        return this.checkHistory(window) ? hold('history-changed') : reject('equivocation');
+      }
+      if (commits.length === 0 || clearsBit) this.pool.add(entry, true);
       return reject('equivocation');
     }
     this.pool.add(entry);
@@ -839,25 +987,25 @@ export class Session {
     if (rival) return reject('equivocation');
     if (window > this.window || target === undefined) return HELD;
     if (!this.atPosition(stateHash)) return hold('state-mismatch');
-    if (this.proxyFor(target.message.target) !== null) return ACCEPTED;
-    return this.voided(target) ? reject('consent-too-late') : HELD;
+    if (this.voided(target, true)) return reject('consent-too-late');
+    return this.proxyFor(target.message.target) !== null ? ACCEPTED : HELD;
   }
 
   private takeReseat(entry: Entry<'RESEAT'>): Verdict {
     const { message } = entry;
     if (message.target >= this.setup.seats.length) return reject('unknown-seat');
-    if (
-      message.sender !== HOST &&
-      !this.reseatConsenters(message.target).includes(message.sender)
-    ) {
-      return reject('not-allowed');
-    }
-    if (message.fromWindow < message.window || message.fromWindow > message.window + 1) {
-      return reject('wrong-window');
-    }
-    if (!validJoin(message, message.target, message.entry)) return reject('bad-signature');
+    const problem = this.reseatProblem(entry);
+    if (problem !== null) return reject(problem);
     this.pool.add(entry);
     return this.refreshReseats() ?? (this.reseats.includes(entry) ? ACCEPTED : HELD);
+  }
+
+  private reseatProblem({ message }: Entry<'RESEAT'>): MessageCode | null {
+    const { sender, target, window, fromWindow } = message;
+    if (target >= this.setup.seats.length) return 'unknown-seat';
+    if (sender !== HOST && !this.reseatConsenters(target).includes(sender)) return 'not-allowed';
+    if (fromWindow < window || fromWindow > window + 1) return 'wrong-window';
+    return this.validJoin(message, target, message.entry) ? null : 'bad-signature';
   }
 
   /** A valid COMMIT or REVEAL that arrives after its window closed. */
@@ -871,14 +1019,197 @@ export class Session {
     return this.checkHistory(window) ? hold('history-changed') : reject('wrong-window');
   }
 
-  private park(entry: SignedMessage): void {
-    if (this.unverified.size < MAX_UNVERIFIED) this.unverified.set(copyKey(entry), entry);
+  /** Returns false when the waiting list has no space for this sender. */
+  private park(entry: SignedMessage): boolean {
+    const key = copyKey(entry);
+    if (this.unverified.has(key)) return true;
+    const waiting = [...this.unverified.values()];
+    const { sender } = entry.message;
+    const bytes = waiting.reduce((sum, item) => sum + item.bytes.length, entry.bytes.length);
+    if (
+      waiting.length >= MAX_UNVERIFIED ||
+      bytes > MAX_UNVERIFIED_BYTES ||
+      waiting.filter((item) => item.message.sender === sender).length >= MAX_UNVERIFIED_PER_SENDER
+    ) {
+      return false;
+    }
+    this.unverified.set(key, entry);
+    return true;
+  }
+
+  /** The log holds a verified copy now. Other copies with this id are false. */
+  private unpark(id: string): void {
+    for (const [key, entry] of this.unverified) if (entry.id === id) this.unverified.delete(key);
   }
 
   private retryUnverified(): void {
-    const waiting = [...this.unverified.values()].sort(compareEntries);
-    this.unverified.clear();
-    for (const entry of waiting) this.take(entry);
+    const badLeft = this.badLeft;
+    this.badLeft = Infinity;
+    for (const [key, entry] of [...this.unverified].sort((a, b) => compareEntries(a[1], b[1]))) {
+      // `take` puts the message back when it still has no key.
+      if (this.unverified.delete(key)) this.take(entry);
+    }
+    this.badLeft = badLeft;
+  }
+
+  private addLateEvidence(entry: SignedMessage): void {
+    if (this.lateEvidence.size < MAX_LATE_EVIDENCE) this.lateEvidence.set(entry.id, entry);
+  }
+
+  /**
+   * True when the log holds enough messages of this kind from this seat. This check comes before the
+   * signature check, so a flood costs no time.
+   */
+  private isFull(entry: SignedMessage): boolean {
+    const { message } = entry;
+    const { kind, window, sender } = message;
+    if (this.trusted.size > 0 || this.badLeft === Infinity) return false;
+    if (isKind(entry, 'COMMIT') || isKind(entry, 'REVEAL')) {
+      const { stateHash } = entry.message;
+      const slot = this.slot(entry.message.kind, entry).length;
+      if (isKind(entry, 'COMMIT') && slot >= MAX_COMMITS) return true;
+      if (isKind(entry, 'REVEAL') && slot >= MAX_EARLY_REVEALS) {
+        // A reveal that opens the commit always counts.
+        if (!this.slot('COMMIT', entry).some((commit) => this.matches(entry, commit))) return true;
+      }
+      if (window === this.window && this.atPosition(stateHash)) return false;
+      return this.pool.from(entry.message.kind, window, sender).length >= MAX_OTHER_STATES;
+    }
+    const isNamed = () =>
+      [...this.pool.of('CONSENT'), ...this.parkedOf('CONSENT')].some(
+        (consent) => toHex(consent.message.targetId) === entry.id,
+      );
+    if (isKind(entry, 'PROXY')) {
+      const { target } = entry.message;
+      const held = this.pool.from('PROXY', window, sender);
+      return (
+        held.filter((other) => other.message.target === target).length >= MAX_PROPOSALS &&
+        !isNamed()
+      );
+    }
+    if (isKind(entry, 'RESEAT')) {
+      return this.pool.from('RESEAT', window, sender).length >= MAX_PROPOSALS && !isNamed();
+    }
+    if (isKind(entry, 'CONSENT')) {
+      const held = this.pool.from(kind as 'CONSENT', window, sender);
+      const isKnown = this.pool.get(toHex(entry.message.targetId)) !== undefined;
+      const sameTarget = held.filter((other) =>
+        equalBytes(other.message.targetId, entry.message.targetId),
+      );
+      return isKnown ? sameTarget.length >= MAX_PROPOSALS : held.length >= MAX_CONSENTS;
+    }
+    return false;
+  }
+
+  private parkedOf<K extends SignedKind>(kind: K): Entry<K>[] {
+    return [...this.unverified.values()].filter((entry): entry is Entry<K> => isKind(entry, kind));
+  }
+
+  // Signatures
+
+  /** Checks a signature with one key. It remembers the result. */
+  private verify(entry: SignedMessage, publicKey: Uint8Array): boolean {
+    const name = toHex(publicKey);
+    let known = this.checks.get(entry);
+    if (known === undefined) this.checks.set(entry, (known = new Map<string, boolean>()));
+    let result = known.get(name);
+    if (result === undefined) {
+      result =
+        this.prechecked.get(`${copyKey(entry)}:${name}`) ??
+        verifyBytes(entry.unsigned, entry.signature, publicKey);
+      known.set(name, result);
+    }
+    return result;
+  }
+
+  /** The same check, inside the limit of bad signatures of the batch. */
+  private spendCheck(entry: SignedMessage, publicKey: Uint8Array): boolean {
+    if (this.badLeft <= 0) return false;
+    const good = this.verify(entry, publicKey);
+    if (!good) this.badLeft -= 1;
+    return good;
+  }
+
+  private validJoin(
+    header: { gameId: Uint8Array; rulesVersion: number; window: number; sender: number },
+    seat: SeatId,
+    entry: RosterEntry,
+  ): boolean {
+    return this.verify(joinFromEntry(header, seat, entry), entry.publicKey);
+  }
+
+  /** 16 bytes that name one copy of a message: its content and its signature. */
+  private digestOf(entry: SignedMessage): Uint8Array {
+    let digest = this.digests.get(entry);
+    if (digest === undefined) {
+      digest = sha256(concat(fromHex(entry.id), entry.signature)).slice(0, DIGEST_BYTES);
+      this.digests.set(entry, digest);
+    }
+    return digest;
+  }
+
+  /**
+   * Gives the signatures of a batch to the injected verifier. The results only save time: `verify`
+   * checks each signature that has no result here.
+   */
+  private async precheck(entries: readonly SignedMessage[]): Promise<void> {
+    const { verifier } = this.ports;
+    if (verifier === undefined) return;
+    const rosters = entries.filter((entry) => isKind(entry, 'ROSTER'));
+    const reseats = entries.filter((entry) => isKind(entry, 'RESEAT'));
+    const keysOf = (seat: SeatId): Uint8Array[] =>
+      [
+        ...this.holders(seat),
+        ...rosters.map((entry) => entry.message.entries[seat]),
+        ...[...this.pool.of('RESEAT'), ...this.parkedOf('RESEAT'), ...reseats]
+          .filter((entry) => entry.message.target === seat)
+          .map((entry) => entry.message.entry),
+      ]
+        .flatMap((entry) => (entry === undefined ? [] : [entry.publicKey]))
+        // A flood of false rosters and reseats must not multiply the work.
+        .slice(0, 3);
+    const wanted = new Map<string, SignatureCheck>();
+    const want = (entry: SignedMessage, publicKey: Uint8Array): void => {
+      const { unsigned, signature } = entry;
+      wanted.set(`${copyKey(entry)}:${toHex(publicKey)}`, { unsigned, signature, publicKey });
+    };
+    const keys = new Map(this.seatIds().map((seat) => [seat, keysOf(seat)]));
+    const wantAll = (entry: SignedMessage): void => {
+      const { message } = entry;
+      if (!equalBytes(message.gameId, this.gameId) || this.pool.get(entry.id) !== undefined) return;
+      if (isKind(entry, 'JOIN')) want(entry, entry.message.publicKey);
+      else if (message.sender === HOST) want(entry, this.invite.message.hostKey);
+      else if (!this.isTrusted(entry)) {
+        for (const key of keys.get(message.sender) ?? []) want(entry, key);
+      }
+      const joins: [SeatId, RosterEntry][] = isKind(entry, 'ROSTER')
+        ? entry.message.entries.map((item, seat) => [seat, item])
+        : isKind(entry, 'RESEAT')
+          ? [[entry.message.target, entry.message.entry]]
+          : [];
+      for (const [seat, item] of joins) want(joinFromEntry(message, seat, item), item.publicKey);
+    };
+    entries.forEach(wantAll);
+    if (rosters.length > 0 || reseats.length > 0) [...this.unverified.values()].forEach(wantAll);
+
+    const names = [...wanted.keys()];
+    let bad = 0;
+    for (let at = 0; at < names.length && bad <= 3 * this.badLeft; at += VERIFY_CHUNK) {
+      const chunk = names.slice(at, at + VERIFY_CHUNK);
+      let results: readonly unknown[];
+      try {
+        results = await verifier(chunk.map((name) => wanted.get(name)!));
+      } catch {
+        // The worker stopped. This thread does the work.
+        return;
+      }
+      chunk.forEach((name, i) => {
+        const result = results[i];
+        if (typeof result !== 'boolean') return;
+        this.prechecked.set(name, result);
+        if (!result) bad += 1;
+      });
+    }
   }
 
   // Keys and authority
@@ -946,29 +1277,32 @@ export class Session {
     return candidates[0]?.message.entry ?? this.roster?.message.entries[seat];
   }
 
-  /** The key that verified each message. The key is the object, because the id omits the signature. */
-  private readonly verified = new WeakMap<SignedMessage, string>();
-
   /** Checks the signature with the key that held the seat in the message window. */
   private signedByCurrentHolder(entry: SignedMessage): boolean {
     const { sender, window } = entry.message;
     const key =
       sender === HOST ? this.invite.message.hostKey : this.holder(sender, window)?.publicKey;
     if (key === undefined) return false;
-    const keyHex = toHex(key);
-    const known = this.verified.get(entry);
-    if (known !== undefined) return known === keyHex;
-    if (!this.isTrusted(entry) && !verifyBytes(entry.unsigned, entry.signature, key)) return false;
-    this.verified.set(entry, keyHex);
-    return true;
+    if (this.isTrusted(entry)) {
+      this.checks.set(entry, new Map([[toHex(key), true]]));
+      return true;
+    }
+    return this.verify(entry, key);
   }
 
-  /** A seat with a reseat has more than one key, so its messages always get a full check. */
-  private isTrusted({ message }: SignedMessage): boolean {
+  /**
+   * True while a restore runs, for a message that this client checked before. A seat with a reseat
+   * has more than one key, so its messages always get a full check.
+   */
+  private isTrusted(entry: SignedMessage): boolean {
+    const { sender } = entry.message;
     return (
-      message.window < this.trustBefore &&
-      message.sender !== HOST &&
-      !this.pool.of('RESEAT').some((reseat) => reseat.message.target === message.sender)
+      this.trusted.size > 0 &&
+      sender !== HOST &&
+      this.trusted.has(toHex(this.digestOf(entry))) &&
+      ![...this.pool.of('RESEAT'), ...this.parkedOf('RESEAT')].some(
+        (reseat) => reseat.message.target === sender,
+      )
     );
   }
 
@@ -999,38 +1333,62 @@ export class Session {
     return key !== undefined && this.seatKeys.some((own) => equalBytes(own.publicKey, key));
   }
 
-  /** Finds the reseats that count. A new holder can sign the consent for another reseat. */
+  /**
+   * Finds the reseats that count. It starts from the roster each time and works in rounds, so the
+   * order of arrival does not matter. A new holder can sign the consent for the next round. The
+   * waiting list takes part, because a reseat can replace the key that signed for another reseat.
+   */
   private refreshReseats(): Verdict | null {
-    const before = this.reseats.length;
-    const proposals = this.pool.of('RESEAT').sort(compareEntries);
-    const consents = this.pool.of('CONSENT');
-    for (let grown = true; grown;) {
-      grown = false;
-      for (const proposal of proposals) {
-        if (this.reseats.includes(proposal)) continue;
-        const complete = this.reseatConsenters(proposal.message.target).every((seat) =>
-          consents.some(
+    const before = this.reseats;
+    const proposals = [...this.pool.of('RESEAT'), ...this.parkedOf('RESEAT')]
+      .filter((entry) => this.reseatProblem(entry) === null)
+      .sort(compareEntries);
+    const consents = [...this.pool.of('CONSENT'), ...this.parkedOf('CONSENT')];
+    const signed: SignedMessage[] = [];
+    this.reseats = [];
+    for (let found: Entry<'RESEAT'>[] = proposals; found.length > 0;) {
+      found = proposals.filter((proposal) => {
+        if (this.reseats.includes(proposal) || !this.signedByCurrentHolder(proposal)) return false;
+        const agreed = this.reseatConsenters(proposal.message.target).map((seat) =>
+          consents.find(
             (consent) =>
               consent.message.sender === seat &&
               toHex(consent.message.targetId) === proposal.id &&
               this.signedByCurrentHolder(consent),
           ),
         );
-        if (complete) {
-          this.reseats.push(proposal);
-          grown = true;
-        }
-      }
+        if (agreed.includes(undefined)) return false;
+        signed.push(proposal, ...agreed.filter((consent) => consent !== undefined));
+        return true;
+      });
+      this.reseats = [...this.reseats, ...found];
     }
-    if (this.reseats.length === before) return null;
+    const differs = (list: readonly SignedMessage[], other: readonly SignedMessage[]) =>
+      list.filter((entry) => !other.some(({ id }) => id === entry.id));
+    const changes = [...differs(this.reseats, before), ...differs(before, this.reseats)];
+    if (changes.length === 0) return null;
+    for (const entry of signed) {
+      this.unpark(entry.id);
+      this.pool.add(entry);
+    }
     this.retryUnverified();
     let changed = false;
-    for (const reseat of this.reseats.slice(before)) {
-      for (let window = reseat.message.fromWindow; window < this.window; window++) {
-        changed = this.checkHistory(window) || changed;
-      }
+    const from = Math.min(
+      ...changes.map(({ message }) => (message as { fromWindow: number }).fromWindow),
+    );
+    for (let window = from; window < this.window; window++) {
+      changed = this.checkHistory(window) || changed;
     }
     return changed ? hold('history-changed') : null;
+  }
+
+  /**
+   * A side with one seat has no proxy. When its player lost the device between commit and reveal,
+   * the new key can start in the open window. Only the other commander agrees, and only that
+   * commander has a loss from it: the new holder can read the released orders first.
+   */
+  private canReplaceNow(seat: SeatId): boolean {
+    return this.ownAuthority(seat) === null && this.waitIsOver() && this.revealFor(seat) === null;
   }
 
   // What counts. Each method is a function of the log, not of the order of arrival.
@@ -1054,7 +1412,7 @@ export class Session {
 
   /** Proof for an open window blocks the seat. Proof for a closed window changes nothing. */
   private addEvidence(entry: SignedMessage): void {
-    if (entry.message.window < this.window) this.lateEvidence.set(entry.id, entry);
+    if (entry.message.window < this.window) this.addLateEvidence(entry);
     else this.pool.add(entry, true);
   }
 
@@ -1127,19 +1485,39 @@ export class Session {
     return this.consenterOf(entry) ?? entry.message.sender;
   }
 
-  /** The arbiter released orders and did not count the proxy. The later agreement is void. */
-  private voided(entry: Entry<'PROXY'>): boolean {
+  /**
+   * The proxied mask that a seat released, or null before its reveal. A seat can sign two reveals of
+   * one commit with different masks. Then only the bits of both count, in each order of arrival.
+   */
+  private releasedMask(
+    seat: SeatId,
+    window = this.window,
+    position = this.position,
+    withoutCommit = false,
+  ): number | null {
+    const at = (entry: Entry<'COMMIT' | 'REVEAL'>) => this.countsAt(entry, window, position);
+    const commits = this.pool.from('COMMIT', window, seat).filter(at);
+    const reveals = this.pool
+      .from('REVEAL', window, seat)
+      .filter(
+        (entry) =>
+          at(entry) &&
+          ((withoutCommit && commits.length === 0) ||
+            commits.some((commit) => this.matches(entry, commit))),
+      );
+    if (reveals.length === 0) return null;
+    return reveals.reduce((mask, entry) => mask & entry.message.proxiedMask, -1);
+  }
+
+  /**
+   * The arbiter released orders and did not count the proxy. The later agreement is void.
+   * `withoutCommit` also reads a reveal that came before its commit. Use it for a report only.
+   */
+  private voided(entry: Entry<'PROXY'>, withoutCommit = false): boolean {
     if (entry.message.mode === 'withheld') return false;
     const { window, target, stateHash } = entry.message;
-    const arbiter = this.arbiterOf(entry);
-    return this.pool
-      .of('REVEAL', window)
-      .some(
-        (reveal) =>
-          reveal.message.sender === arbiter &&
-          this.countsAt(reveal, window, stateHash) &&
-          (reveal.message.proxiedMask & (1 << target)) === 0,
-      );
+    const mask = this.releasedMask(this.arbiterOf(entry), window, stateHash, withoutCommit);
+    return mask !== null && (mask & (1 << target)) === 0;
   }
 
   private proxyFor(
@@ -1147,13 +1525,19 @@ export class Session {
     window = this.window,
     position = this.position,
   ): Entry<'PROXY'> | null {
-    const candidates = this.pool.of('PROXY', window).filter((entry) => {
+    const agreed = this.agreedProxies(seat, window, position);
+    return lowestId(agreed.filter((entry) => !this.voided(entry))) ?? null;
+  }
+
+  /** The proxies with the necessary consent. The arbiter can still void them. */
+  private agreedProxies(seat: SeatId, window: number, position: Uint8Array): Entry<'PROXY'>[] {
+    return this.pool.of('PROXY', window).filter((entry) => {
       const { target, mode } = entry.message;
       if (target !== seat || !this.countsAt(entry, window, position)) return false;
       if (!this.isAuthor(entry)) return false;
       if (mode === 'withheld' && this.commitFor(seat, window, position) === 'missing') return false;
       const consenter = this.consenterOf(entry);
-      const agreed =
+      return (
         consenter === null ||
         this.pool
           .of('CONSENT', window)
@@ -1162,24 +1546,43 @@ export class Session {
               consent.message.sender === consenter &&
               toHex(consent.message.targetId) === entry.id &&
               this.countsAt(consent, window, position),
-          );
-      return agreed && !this.voided(entry);
+          )
+      );
     });
-    return lowestId(candidates) ?? null;
   }
 
-  /** Seats that an authority marked as proxied in its reveal. The client waits for those proxies. */
+  /** Seats that this seat marked as proxied in its reveal, and for which it has authority. */
+  private markedBy(sender: SeatId): SeatId[] {
+    const mask = this.releasedMask(sender) ?? 0;
+    return this.seatIds().filter(
+      (seat) => (mask & (1 << seat)) !== 0 && this.reseatConsenters(seat).includes(sender),
+    );
+  }
+
+  /**
+   * The seat marked a proxy that this client does not hold. When the proxy does not exist, all
+   * clients wait for it. The authorities can then agree on standing orders for the seat that made
+   * the mark, and its marks do not count.
+   */
+  private marksUnknownProxy(sender: SeatId): boolean {
+    const expected = this.expectedProxies();
+    return this.markedBy(sender).some((seat) => expected.has(seat) && this.proxyFor(seat) === null);
+  }
+
+  /**
+   * Seats that an authority marked as proxied in its reveal. The client waits for those proxies. It
+   * does not wait for a proxy that it holds and that is void.
+   */
   private expectedProxies(): Set<SeatId> {
-    const expected = new Set<SeatId>();
-    for (const reveal of this.pool.of('REVEAL', this.window)) {
-      if (!this.countsNow(reveal)) continue;
-      const { sender, proxiedMask } = reveal.message;
-      for (const seat of this.seatIds()) {
-        const marked = (proxiedMask & (1 << seat)) !== 0;
-        if (marked && this.reseatConsenters(seat).includes(sender)) expected.add(seat);
-      }
+    const senders = this.seatIds().filter((seat) => this.proxyFor(seat) === null);
+    const marked = new Set(senders.flatMap((sender) => this.markedBy(sender)));
+    for (const seat of marked) {
+      const isVoid = this.agreedProxies(seat, this.window, this.position).some((entry) =>
+        this.voided(entry),
+      );
+      if (isVoid) marked.delete(seat);
     }
-    return expected;
+    return marked;
   }
 
   /** Each seat has one commit or a proxy. Own orders can become public. */
@@ -1203,7 +1606,10 @@ export class Session {
       if (chosen === null) return null;
       const source = proxy === null ? 'own' : sourceOf(proxy);
       const { salt, orders } = chosen.message;
-      counted.push({ seat, source, salt, orders, tag: `${source}:${chosen.id}` });
+      // The commit fixes own orders and salt. Two reveals of one commit give the same result.
+      const commit = this.commitFor(seat, window, position);
+      const id = proxy === null && typeof commit !== 'string' ? commit.id : chosen.id;
+      counted.push({ seat, source, salt, orders, tag: `${source}:${id}` });
     }
     return counted;
   }
@@ -1229,6 +1635,7 @@ export class Session {
 
   private act(make: () => readonly SignedMessage[]): Promise<Report> {
     return this.exclusive(async () => {
+      this.batchSize = 1;
       const made = make();
       const results = made.map((entry) => describe(entry, this.take(entry)));
       const moved = await this.advance();
@@ -1271,7 +1678,7 @@ export class Session {
         fromHex(this.roster.id),
         this.current.hash,
       );
-      if (this.window > MAX_WINDOW || !this.sealed()) break;
+      if (this.isOver || this.window > MAX_WINDOW || !this.sealed()) break;
       outgoing.push(...this.releaseOwn());
       const expected = this.expectedProxies();
       if ([...expected].some((seat) => this.proxyFor(seat) === null)) break;
@@ -1337,10 +1744,18 @@ export class Session {
     return this.roster;
   }
 
+  /** The game started, and it is not over. */
+  private requireOpenWindow(): void {
+    this.requireRoster();
+    if (this.isOver) throw new ProtoError('game-over');
+  }
+
+  private waitIsOver(): boolean {
+    return this.ports.now() >= this.openedAt + this.setup.proxyWaitHours * HOUR;
+  }
+
   private requireWaitOver(): void {
-    if (this.ports.now() < this.openedAt + this.setup.proxyWaitHours * HOUR) {
-      throw new ProtoError('too-early');
-    }
+    if (!this.waitIsOver()) throw new ProtoError('too-early');
   }
 }
 
@@ -1375,17 +1790,12 @@ function entryFromJoin(join: Entry<'JOIN'>): RosterEntry {
   return { name, publicKey, joinSignature: join.signature };
 }
 
-function validJoin(
-  header: { gameId: Uint8Array; rulesVersion: number; window: number; sender: number },
-  seat: SeatId,
-  entry: RosterEntry,
-): boolean {
-  const join = joinFromEntry(header, seat, entry);
-  return verifyBytes(join.unsigned, join.signature, entry.publicKey);
-}
-
 function copyKey(entry: SignedMessage): string {
   return `${entry.id}:${toHex(entry.signature)}`;
+}
+
+function storeKey(entry: SignedMessage): string {
+  return `${entry.id}:${toHex(sha256(entry.signature)).slice(0, 32)}`;
 }
 
 function checkState(state: RulesState): RulesState {

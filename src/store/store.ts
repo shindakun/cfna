@@ -15,7 +15,7 @@ export interface GameRecord {
 }
 
 export interface StoredMessage {
-  /** Hex of the message id. */
+  /** The `key` of the LogEntry: the id, and for an unverified message also its signature. */
   readonly id: string;
   readonly bytes: Uint8Array;
 }
@@ -67,13 +67,22 @@ export const MAX_SAVE_BYTES = 256 * 1024 * 1024;
 const SAVE_MAGIC = utf8('CFNS');
 const SAVE_VERSION = 1;
 const CHECK_BYTES = 32;
+const MAX_NAME_BYTES = 256;
+const MAX_KEY_BYTES = 200;
+
+/** A game name with no control or direction marks, cut to the limit of the save file. */
+function plainName(name: string): string {
+  let text = name.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, '');
+  while (utf8(text).length > MAX_NAME_BYTES) text = [...text].slice(0, -1).join('');
+  return text;
+}
 
 /** Encodes a full save file. It holds the private keys, so the player must not share it. */
 export function encodeSave(saved: SavedGame): Uint8Array {
   const { game, messages, snapshots } = saved;
   const writer = new ByteWriter()
     .text(game.gameId)
-    .text(game.name)
+    .text(plainName(game.name))
     .varint(game.rulesVersion)
     .text(String(game.updatedAt))
     .blob(game.secrets)
@@ -98,14 +107,17 @@ export function decodeSave(file: Uint8Array, limit = MAX_SAVE_BYTES): SavedGame 
   const reader = new ByteReader(body);
   const game: GameRecord = {
     gameId: reader.text(64),
-    name: reader.text(256),
+    // The name is for the player only. A bad name must not stop the rescue of a game.
+    name: plainName(new TextDecoder().decode(reader.blob(64 * 1024))),
     rulesVersion: reader.varint(),
     updatedAt: Number(reader.text(32)),
     secrets: reader.blob(),
   };
+  if (!/^(?:[0-9a-f]{2})+$/.test(game.gameId)) throw new ProtoError('malformed', 'game id');
+  if (!Number.isFinite(game.updatedAt)) throw new ProtoError('malformed', 'time');
   const messages: StoredMessage[] = [];
   for (let left = reader.varint(); left > 0; left--) {
-    messages.push({ id: reader.text(64), bytes: reader.blob() });
+    messages.push({ id: reader.text(MAX_KEY_BYTES), bytes: reader.blob() });
   }
   const snapshots: StoredSnapshot[] = [];
   for (let left = reader.varint(); left > 0; left--) {

@@ -5,7 +5,7 @@ import {
   type Mesh,
   type ShaderMaterial,
 } from 'three';
-import type { UnitSprite } from './api';
+import type { HexRef, UnitMove, UnitSprite } from './api';
 import {
   SYMBOL_COLUMNS,
   SYMBOL_ROWS,
@@ -15,22 +15,30 @@ import {
   symbolTile,
 } from './counterAtlas';
 import {
+  type Caption,
   type CounterSprite,
   type DetailLevel,
   UnitIndex,
   counterAt,
   detailLevel,
+  driftMarkers,
+  layoutCaptions,
   layoutFar,
   layoutMiddle,
+  layoutMove,
   layoutNear,
+  stepPixels,
+  zoomStep,
 } from './counterLayout';
 import type { Point } from './geometry';
-import { createQuad } from './labels';
+import { CaptionLayer } from './marks';
+import { createQuad } from './quad';
 import { RELATION, nationColours, rgb } from './palette';
 import { LayerOrder, type SharedUniforms, createLayerMaterial, createLayerMesh } from './uniforms';
 
 const VERTEX = /* glsl */ `
 in vec2 aAt;
+in vec2 aDrift;    // world distance to the start of a move
 in vec3 aBox;      // offset x, offset y, size
 in vec4 aBody;     // colour, strength
 in vec4 aInk;      // colour, 1 for a count badge
@@ -39,6 +47,7 @@ in vec4 aLabel;    // atlas texels: x, y, width
 in vec4 aTag;
 uniform float uPx;
 uniform float uDpr;
+uniform float uMove;
 uniform vec2 uScreen;
 uniform bool uFar;
 flat out vec4 vBody;
@@ -60,7 +69,7 @@ void main() {
   vMeta = ivec4(aMeta + 0.5);
   vLabel = aLabel;
   vTag = aTag;
-  vec4 clip = projectionMatrix * viewMatrix * vec4(aAt + aBox.xy * unit / uPx, 0.0, 1.0);
+  vec4 clip = projectionMatrix * viewMatrix * vec4(aAt + aDrift * uMove + aBox.xy * unit / uPx, 0.0, 1.0);
   vec2 middle = floor((clip.xy * 0.5 + 0.5) * uScreen + 0.5);
   gl_Position = vec4((middle + vAt * uDpr) / uScreen * 2.0 - 1.0, 0.0, 1.0);
 }`;
@@ -194,21 +203,21 @@ void main() {
 }`;
 
 const RELATION_IDS = { 'own-seat': 0, 'same-side': 1, enemy: 2 } as const;
-/** The far layout changes when the zoom crosses one of these steps. */
-const FAR_STEPS_PER_OCTAVE = 3;
-
-function farStep(pixelsPerHex: number): number {
-  return Math.floor(Math.log2(pixelsPerHex) * FAR_STEPS_PER_OCTAVE);
-}
+/** Height of the text of a name plate, in CSS pixels. */
+const CAPTION_TEXT_PX = 14;
 
 export class UnitLayer {
   readonly mesh: Mesh<InstancedBufferGeometry, ShaderMaterial>;
+  readonly captionLayer: CaptionLayer;
   index = new UnitIndex([]);
   counters: readonly CounterSprite[] = [];
-  /** The zoom of the current layout. */
-  layoutPx = 1;
+  captions: readonly Caption[] = [];
+  /** The units that move now: their old positions. */
+  private move: { readonly before: UnitIndex; readonly origins: Map<number, HexRef> } | null = null;
   private level: DetailLevel = 'far';
   private layoutKey = '';
+  /** Far markers by zoom step, for the current units and selection. */
+  private readonly farLayouts = new Map<number, CounterSprite[]>();
   private selected: ReadonlySet<number> = new Set();
   private readonly symbols = createSymbolTexture();
   private readonly text = new TextAtlas();
@@ -230,37 +239,76 @@ export class UnitLayer {
     );
     this.mesh = createLayerMesh(createQuad(), material, LayerOrder.Units);
     this.mesh.visible = false;
+    this.captionLayer = new CaptionLayer(shared);
   }
 
   setUnits(units: readonly UnitSprite[]): void {
     this.index = new UnitIndex(units);
+    this.move = null;
     this.texts = new Set(units.flatMap((unit) => [unit.label, unit.nation.toUpperCase()]));
-    this.layoutKey = '';
+    this.reset();
   }
 
   setSelected(unitIds: readonly number[]): void {
     this.selected = new Set(unitIds);
+    this.reset();
+  }
+
+  private reset(): void {
     this.layoutKey = '';
+    this.farLayouts.clear();
+  }
+
+  /** Gives units new hexes. The counters go from the old hexes while uMove goes from 1 to 0. */
+  startMove(moves: readonly UnitMove[]): boolean {
+    const targets = new Map(moves.map(({ id, to }) => [id, to]));
+    const origins = new Map<number, HexRef>();
+    const before = this.index;
+    const units = before.units.map((unit) => {
+      const to = targets.get(unit.id);
+      if (!to || (to.col === unit.hex.col && to.row === unit.hex.row)) return unit;
+      origins.set(unit.id, unit.hex);
+      return { ...unit, hex: to };
+    });
+    if (origins.size === 0) return false;
+    this.index = new UnitIndex(units);
+    this.move = { before, origins };
+    this.reset();
+    return true;
+  }
+
+  endMove(): void {
+    if (!this.move) return;
+    this.move = null;
+    this.reset();
   }
 
   /** Builds the counters again only when the level of detail changes. Then it returns true. */
   update(pixelsPerHex: number): boolean {
     const level = detailLevel(pixelsPerHex);
-    const key = level === 'far' ? `far ${farStep(pixelsPerHex)}` : level;
+    const step = zoomStep(pixelsPerHex);
+    const key = level === 'far' ? `far ${step}` : level;
     if (key === this.layoutKey) return false;
     this.layoutKey = key;
     this.level = level;
     // The layout uses the low end of the step. Markers are then never too close.
-    const stepPx = 2 ** (farStep(pixelsPerHex) / FAR_STEPS_PER_OCTAVE);
-    this.counters =
-      level === 'far'
-        ? layoutFar(this.index, this.selected, stepPx)
-        : level === 'middle'
-          ? layoutMiddle(this.index, this.selected)
-          : layoutNear(this.index, this.selected);
-    this.upload();
-    this.layoutPx = level === 'far' ? stepPx : pixelsPerHex;
+    this.counters = this.layout(level, stepPixels(step));
+    this.upload(stepPixels(step));
     return true;
+  }
+
+  private layout(level: DetailLevel, px: number): CounterSprite[] {
+    const { index, move, selected } = this;
+    if (level === 'far') {
+      // A zoom goes over the same steps many times.
+      const markers = this.farLayouts.get(px) ?? layoutFar(index, selected, px);
+      this.farLayouts.set(px, markers);
+      return move ? driftMarkers(layoutFar(move.before, selected, px), markers, px) : markers;
+    }
+    const layout = level === 'middle' ? layoutMiddle : layoutNear;
+    return move
+      ? layoutMove(index, move.origins, (part) => layout(part, selected))
+      : layout(index, selected);
   }
 
   /** The counter under a world point at the current zoom. */
@@ -272,10 +320,11 @@ export class UnitLayer {
     return { level: this.level, counters: this.counters.length };
   }
 
-  private upload(): void {
+  private upload(px: number): void {
     const { counters } = this;
     const n = counters.length;
     const at = new Float32Array(n * 2);
+    const drift = new Float32Array(n * 2);
     const box = new Float32Array(n * 3);
     const body = new Uint8Array(n * 4);
     const ink = new Uint8Array(n * 4);
@@ -283,7 +332,14 @@ export class UnitLayer {
     const label = new Uint16Array(n * 4);
     const tag = new Uint16Array(n * 4);
     const numbers = counters.filter((c) => c.count > 1).map((c) => String(c.count));
-    this.text.add([...this.texts, ...numbers]);
+    const names = counters.flatMap((c) => (c.caption ? [c.caption] : []));
+    this.text.add([...this.texts, ...numbers, ...names]);
+    this.captions = layoutCaptions(
+      counters,
+      px,
+      (text) => ((this.text.rect(text)?.width ?? 0) * CAPTION_TEXT_PX) / TextAtlas.rowHeight,
+    );
+    this.captionLayer.set(this.captions, this.text);
     const put = (target: Uint16Array, i: number, rect: TextRect | null) => {
       if (rect) target.set([rect.x, rect.y, rect.width], i * 4);
     };
@@ -298,6 +354,7 @@ export class UnitLayer {
       }
       const badge = c.count > 1;
       at.set([c.x, c.y], i * 2);
+      if (c.drift) drift.set([c.drift.x, c.drift.y], i * 2);
       box.set([c.dx, c.dy, c.size], i * 3);
       body.set(nation.body, i * 4);
       body[i * 4 + 3] = Math.round(Math.min(Math.max(c.strength, 0), 100) * 2.55);
@@ -320,6 +377,7 @@ export class UnitLayer {
     this.mesh.geometry.dispose();
     const geometry = createQuad();
     geometry.setAttribute('aAt', new InstancedBufferAttribute(at, 2));
+    geometry.setAttribute('aDrift', new InstancedBufferAttribute(drift, 2));
     geometry.setAttribute('aBox', new InstancedBufferAttribute(box, 3));
     geometry.setAttribute('aBody', new InstancedBufferAttribute(body, 4, true));
     geometry.setAttribute('aInk', new InstancedBufferAttribute(ink, 4, true));
@@ -342,6 +400,7 @@ export class UnitLayer {
   dispose(): void {
     this.mesh.geometry.dispose();
     this.mesh.material.dispose();
+    this.captionLayer.dispose();
     this.symbols.dispose();
     this.text.dispose();
   }

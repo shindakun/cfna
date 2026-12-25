@@ -28,6 +28,8 @@ export const MESSAGE_CODES = [
   'proxy-counts',
   'consent-too-late',
   'history-changed',
+  'game-over',
+  'log-full',
 ] as const;
 
 /** Codes for an action that this client refuses to do. */
@@ -83,6 +85,9 @@ const EXPLANATIONS: Record<ProtoCode, string> = {
     'The consent came after its sender released orders. The consent does not count.',
   'history-changed':
     'This message changes the result of a closed window. Rebuild the game from the message log.',
+  'game-over': 'The game is over. The message does not count.',
+  'log-full':
+    'The app holds too many messages of this kind from this sender. It did not keep this one. Open it again later.',
   'no-roster': 'The game has not started. The host must post the roster first.',
   'roster-exists': 'The game already has a roster.',
   'seat-open': 'A seat has no player.',
