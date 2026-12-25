@@ -1,0 +1,156 @@
+import { ByteReader, ByteWriter, concat, equalBytes, utf8 } from '../proto/bytes';
+import { compress, expand } from '../proto/envelope';
+import { ProtoError } from '../proto/errors';
+import { sha256 } from '@noble/hashes/sha2.js';
+
+export interface GameRecord {
+  /** Hex of the game id. */
+  readonly gameId: string;
+  readonly name: string;
+  readonly rulesVersion: number;
+  /** Local time in milliseconds of the last change. */
+  readonly updatedAt: number;
+  /** Encoded secrets: private keys, salts and pending orders. Never post them. */
+  readonly secrets: Uint8Array;
+}
+
+export interface StoredMessage {
+  /** Hex of the message id. */
+  readonly id: string;
+  readonly bytes: Uint8Array;
+}
+
+export interface StoredSnapshot {
+  readonly window: number;
+  readonly bytes: Uint8Array;
+}
+
+/** One change of a game. The store writes all parts, or none. */
+export interface GameChange {
+  readonly game: GameRecord;
+  /** New messages. The store ignores ids that it holds. */
+  readonly messages?: readonly StoredMessage[];
+  readonly snapshot?: StoredSnapshot;
+  /** Deletes snapshots from this window onward first. Use it after a rewind or a rebuild. */
+  readonly dropSnapshotsFrom?: number;
+  /** Deletes all messages first. Use it to adopt the log of a different player. */
+  readonly replaceMessages?: boolean;
+}
+
+export interface SavedGame {
+  readonly game: GameRecord;
+  readonly messages: readonly StoredMessage[];
+  readonly snapshots: readonly StoredSnapshot[];
+}
+
+/**
+ * Keeps games on the device. Save each change before you show a link or a file to the player.
+ * A lost salt stops a reveal, and a lost private key needs a reseat.
+ */
+export interface GameStore {
+  save(change: GameChange): Promise<void>;
+  /** Sorted by last change, newest first. */
+  listGames(): Promise<GameRecord[]>;
+  getGame(gameId: string): Promise<GameRecord | null>;
+  /** Sorted by id. */
+  getMessages(gameId: string): Promise<StoredMessage[]>;
+  getSnapshot(gameId: string, window: number): Promise<StoredSnapshot | null>;
+  latestSnapshot(gameId: string): Promise<StoredSnapshot | null>;
+  /** All parts from one moment. Snapshots come in window order. */
+  load(gameId: string): Promise<SavedGame | null>;
+  deleteGame(gameId: string): Promise<void>;
+  close(): void;
+}
+
+export const SAVE_EXTENSION = '.cfnasave';
+export const MAX_SAVE_BYTES = 256 * 1024 * 1024;
+const SAVE_MAGIC = utf8('CFNS');
+const SAVE_VERSION = 1;
+const CHECK_BYTES = 32;
+
+/** Encodes a full save file. It holds the private keys, so the player must not share it. */
+export function encodeSave(saved: SavedGame): Uint8Array {
+  const { game, messages, snapshots } = saved;
+  const writer = new ByteWriter()
+    .text(game.gameId)
+    .text(game.name)
+    .varint(game.rulesVersion)
+    .text(String(game.updatedAt))
+    .blob(game.secrets)
+    .varint(messages.length);
+  for (const message of messages) writer.text(message.id).blob(message.bytes);
+  writer.varint(snapshots.length);
+  for (const snapshot of snapshots) writer.varint(snapshot.window).blob(snapshot.bytes);
+  const body = writer.finish();
+  return concat(SAVE_MAGIC, Uint8Array.of(SAVE_VERSION), sha256(body), compress(body));
+}
+
+export function decodeSave(file: Uint8Array, limit = MAX_SAVE_BYTES): SavedGame {
+  const head = new ByteReader(file.subarray(0, SAVE_MAGIC.length + 1 + CHECK_BYTES));
+  if (!equalBytes(file.subarray(0, SAVE_MAGIC.length), SAVE_MAGIC)) {
+    throw new ProtoError('wrong-magic');
+  }
+  head.fixed(SAVE_MAGIC.length);
+  if (head.u8() !== SAVE_VERSION) throw new ProtoError('wrong-wire-version');
+  const check = head.fixed(CHECK_BYTES);
+  const body = expand(file.subarray(head.offset), limit);
+  if (!equalBytes(sha256(body), check)) throw new ProtoError('malformed', 'checksum');
+  const reader = new ByteReader(body);
+  const game: GameRecord = {
+    gameId: reader.text(64),
+    name: reader.text(256),
+    rulesVersion: reader.varint(),
+    updatedAt: Number(reader.text(32)),
+    secrets: reader.blob(),
+  };
+  const messages: StoredMessage[] = [];
+  for (let left = reader.varint(); left > 0; left--) {
+    messages.push({ id: reader.text(64), bytes: reader.blob() });
+  }
+  const snapshots: StoredSnapshot[] = [];
+  for (let left = reader.varint(); left > 0; left--) {
+    snapshots.push({ window: reader.varint(), bytes: reader.blob() });
+  }
+  reader.end();
+  return { game, messages, snapshots };
+}
+
+export async function exportSave(store: GameStore, gameId: string): Promise<Uint8Array> {
+  const saved = await store.load(gameId);
+  if (saved === null) throw new Error(`no game ${gameId}`);
+  return encodeSave(saved);
+}
+
+/** Thrown when an import would replace a game on this device. */
+export class GameExistsError extends Error {
+  readonly gameId: string;
+
+  constructor(gameId: string) {
+    super('This device already holds this game. An import replaces its data.');
+    this.name = 'GameExistsError';
+    this.gameId = gameId;
+  }
+}
+
+/** Reads a save file into the store. It replaces an existing game only with `replace: true`. */
+export async function importSave(
+  store: GameStore,
+  file: Uint8Array,
+  options: { readonly replace?: boolean } = {},
+): Promise<GameRecord> {
+  const { game, messages, snapshots } = decodeSave(file);
+  if ((await store.getGame(game.gameId)) !== null && options.replace !== true) {
+    throw new GameExistsError(game.gameId);
+  }
+  // The messages, the secrets and the last snapshot go in as one change.
+  const last = snapshots.at(-1);
+  await store.save({
+    game,
+    messages,
+    replaceMessages: true,
+    dropSnapshotsFrom: 0,
+    ...(last === undefined ? {} : { snapshot: last }),
+  });
+  for (const snapshot of snapshots.slice(0, -1)) await store.save({ game, snapshot });
+  return game;
+}

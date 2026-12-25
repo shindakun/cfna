@@ -164,3 +164,66 @@ The owner ordered both deletions.
 - Free space on C: is 35.8 GB. It was 12.0 GB before these two deletions.
 - On the owner's order, deleted the 17 JSON-only folders too. No deletion
   failed. None is still present. They held under 1 KB in total.
+
+## 2026-12-25 M1 built: kernel, mail protocol, map
+
+Three Opus agents built M1 in parallel. The orchestrator checked the
+combined result.
+
+Track A, engine kernel (`src/engine`): hex math, fixed-point math, keyed
+random draws (ChaCha20 core, checked against the RFC 8439 vector), byte
+codec, map decoder, calendar, state model with tagged sections, orders by
+seat, serialization, state hash, `resolveWindow` with all day-steps named,
+golden replay fixture. Rules: `docs/rules/00-kernel.md`.
+
+Track B, mail (`src/proto`, `src/store`): all message types, link and file
+envelope, commit and reveal, Ed25519 signatures, session state machine,
+proxy, consent, reseat, bundles, IndexedDB store. Rules and evidence:
+`docs/rules/12-mail.md`. New packages: `@noble/ed25519` 3.3.0,
+`fake-indexeddb` 6.2.9 (tests only).
+
+Track C, map (`tools/map`, `data/map`, `public/map`): pipeline from Natural
+Earth, ETOPO 2022, SoilGrids, HYDE 3.2.1, a USGS report and GeoNames. Grid
+227 by 129. `theatre.bin` is 234,274 bytes, 14,295 with gzip. 107 places
+and 15 routes. Sources: `docs/SOURCES.md`. Rules: `docs/rules/01-map.md`.
+
+Checked by the orchestrator:
+
+- `npm run check`: exit 0. 27 test files, 251 tests passed, 1 skipped (the
+  map rebuild test, which needs the raw data).
+- `npm run e2e`: 2 passed.
+- New test `tools/map/engineDecode.test.ts`: the engine decoder reads the
+  real `theatre.bin`. Grid size matches. Each port is on land with the port
+  flag. The road out of Tobruk has matching bits in the next hex. 3 passed.
+- Looked at the preview image of the full theatre. Sicily, Malta, Crete,
+  Greece, the Gulf of Sirte, the Cyrenaica bulge, the Nile and its delta,
+  and the coast road are in the correct places.
+
+Measured: serialize and hash of a state with 3,016 units and 29,056 hexes
+takes 7.4 ms on this PC. A commit link has 242 characters.
+
+Design changes adopted (all in `docs/DESIGN.md`):
+
+- Grid is 227 by 129 rows.
+- Absent seats need a signed proxy with consent; see section 12.6.
+- Link budget 1,900 characters.
+- Battle week is an order by a commander-in-chief.
+- The engine drops illegal orders the same way on every client.
+- `proto` imports `engine` through `src/engine/index`.
+
+Open after M1:
+
+- The M1 exit test with the real engine behind the protocol does not exist
+  yet. The protocol tests use a stub engine. M2 Track B builds the adapter
+  and the test.
+- Two byte codecs exist: `src/engine/bytes.ts` and `src/proto/bytes.ts`.
+- Golden replay ran in Node and Chromium only. Firefox and WebKit are not
+  installed.
+- IndexedDB store ran only against the fake package.
+- No link went through a real mail or chat carrier. Limits for Gmail, Apple
+  Mail, WhatsApp and SMS are not verified.
+- Map gaps for M9: no wadis, tracks, secondary roads or water sources; no
+  port capacities; 12 airfields; 6 places without a verified position.
+- The app needs a credits screen for GeoNames, SoilGrids and HYDE.
+- Zero-byte `.tmp` files appeared in the C: temp folder during the agent
+  runs. Their origin is not known.

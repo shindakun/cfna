@@ -65,3 +65,12 @@ $env:TMP = 'Z:\tmp'
 - [Milestones](docs/MILESTONES.md)
 - [Build log](docs/BUILDLOG.md)
 - [Rules for contributors and agents](docs/AGENTS.md)
+- [Data sources and licences](docs/SOURCES.md)
+- Rules: [kernel](docs/rules/00-kernel.md), [map](docs/rules/01-map.md),
+  [mail](docs/rules/12-mail.md)
+
+## Map build
+
+`node tools/map/build.mjs` builds `public/map/theatre.bin` and
+`public/map/theatre.json` from public geographic data. It downloads the raw
+data to the folder in `CFNA_GEO_CACHE`. See [the map rules](docs/rules/01-map.md).

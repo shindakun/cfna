@@ -1,0 +1,177 @@
+import type {
+  GameChange,
+  GameRecord,
+  GameStore,
+  SavedGame,
+  StoredMessage,
+  StoredSnapshot,
+} from './store';
+
+const DATABASE = 'cfna';
+const VERSION = 1;
+const GAMES = 'games';
+const MESSAGES = 'messages';
+const SNAPSHOTS = 'snapshots';
+
+type MessageRow = StoredMessage & { readonly gameId: string };
+type SnapshotRow = StoredSnapshot & { readonly gameId: string };
+
+export interface IndexedDbPorts {
+  readonly factory: IDBFactory;
+  readonly keyRange: typeof IDBKeyRange;
+  readonly name: string;
+}
+
+/** The caller names the row type, because the DOM types give no type to stored values. */
+function resultOf<T>(request: IDBRequest): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => {
+      resolve(request.result as T);
+    };
+    request.onerror = () => {
+      reject(request.error ?? new Error('IndexedDB request failed'));
+    };
+  });
+}
+
+/** Resolves when the transaction is complete. A full disk stops it with `QuotaExceededError`. */
+function done(transaction: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => {
+      resolve();
+    };
+    transaction.onabort = () => {
+      reject(transaction.error ?? new Error('IndexedDB transaction stopped'));
+    };
+  });
+}
+
+/** Keeps games in IndexedDB. Each `save` is one transaction. */
+export class IndexedDbStore implements GameStore {
+  private readonly db: IDBDatabase;
+  private readonly keyRange: typeof IDBKeyRange;
+
+  private constructor(db: IDBDatabase, keyRange: typeof IDBKeyRange) {
+    this.db = db;
+    this.keyRange = keyRange;
+    // A newer build in a different tab needs this connection closed.
+    db.onversionchange = () => {
+      db.close();
+    };
+  }
+
+  static async open(ports: Partial<IndexedDbPorts> = {}): Promise<IndexedDbStore> {
+    const factory = ports.factory ?? globalThis.indexedDB;
+    const request = factory.open(ports.name ?? DATABASE, VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      db.createObjectStore(GAMES, { keyPath: 'gameId' });
+      db.createObjectStore(MESSAGES, { keyPath: ['gameId', 'id'] });
+      db.createObjectStore(SNAPSHOTS, { keyPath: ['gameId', 'window'] });
+    };
+    return new IndexedDbStore(
+      await resultOf<IDBDatabase>(request),
+      ports.keyRange ?? globalThis.IDBKeyRange,
+    );
+  }
+
+  async save(change: GameChange): Promise<void> {
+    const { game, messages = [], snapshot, dropSnapshotsFrom, replaceMessages } = change;
+    const { gameId } = game;
+    await this.write((transaction) => {
+      transaction.objectStore(GAMES).put(game);
+      const messageStore = transaction.objectStore(MESSAGES);
+      if (replaceMessages === true) messageStore.delete(this.all(gameId));
+      // The id fixes the content, so a second write of one id is safe.
+      for (const message of messages) {
+        messageStore.put({ gameId, ...message } satisfies MessageRow);
+      }
+      const snapshotStore = transaction.objectStore(SNAPSHOTS);
+      if (dropSnapshotsFrom !== undefined) {
+        snapshotStore.delete(this.keyRange.bound([gameId, dropSnapshotsFrom], [gameId, []]));
+      }
+      if (snapshot !== undefined) snapshotStore.put({ gameId, ...snapshot } satisfies SnapshotRow);
+    });
+  }
+
+  async listGames(): Promise<GameRecord[]> {
+    const games = await resultOf<GameRecord[]>(this.read(GAMES).getAll());
+    return games.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  async getGame(gameId: string): Promise<GameRecord | null> {
+    return (await resultOf<GameRecord | undefined>(this.read(GAMES).get(gameId))) ?? null;
+  }
+
+  async getMessages(gameId: string): Promise<StoredMessage[]> {
+    const rows = await resultOf<MessageRow[]>(this.read(MESSAGES).getAll(this.all(gameId)));
+    return rows.map(({ id, bytes }) => ({ id, bytes }));
+  }
+
+  async getSnapshot(gameId: string, window: number): Promise<StoredSnapshot | null> {
+    const row = await resultOf<SnapshotRow | undefined>(this.read(SNAPSHOTS).get([gameId, window]));
+    return row === undefined ? null : { window: row.window, bytes: row.bytes };
+  }
+
+  async latestSnapshot(gameId: string): Promise<StoredSnapshot | null> {
+    const request = this.read(SNAPSHOTS).openCursor(this.all(gameId), 'prev');
+    const cursor = await resultOf<IDBCursorWithValue | null>(request);
+    if (cursor === null) return null;
+    const { window, bytes } = cursor.value as SnapshotRow;
+    return { window, bytes };
+  }
+
+  async load(gameId: string): Promise<SavedGame | null> {
+    // One transaction gives one moment. All requests start before the first wait.
+    const transaction = this.db.transaction([GAMES, MESSAGES, SNAPSHOTS], 'readonly');
+    const range = this.all(gameId);
+    const [game, messages, snapshots] = await Promise.all([
+      resultOf<GameRecord | undefined>(transaction.objectStore(GAMES).get(gameId)),
+      resultOf<MessageRow[]>(transaction.objectStore(MESSAGES).getAll(range)),
+      resultOf<SnapshotRow[]>(transaction.objectStore(SNAPSHOTS).getAll(range)),
+    ]);
+    if (game === undefined) return null;
+    return {
+      game,
+      messages: messages.map(({ id, bytes }) => ({ id, bytes })),
+      snapshots: snapshots.map(({ window, bytes }) => ({ window, bytes })),
+    };
+  }
+
+  async deleteGame(gameId: string): Promise<void> {
+    await this.write((transaction) => {
+      transaction.objectStore(GAMES).delete(gameId);
+      transaction.objectStore(MESSAGES).delete(this.all(gameId));
+      transaction.objectStore(SNAPSHOTS).delete(this.all(gameId));
+    });
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private read(name: string): IDBObjectStore {
+    return this.db.transaction(name, 'readonly').objectStore(name);
+  }
+
+  /** `strict` asks the browser to put the data on the disk before it reports success. */
+  private async write(change: (transaction: IDBTransaction) => void): Promise<void> {
+    const names = [GAMES, MESSAGES, SNAPSHOTS];
+    const transaction = this.db.transaction(names, 'readwrite', { durability: 'strict' });
+    const finished = done(transaction);
+    try {
+      change(transaction);
+    } catch (error) {
+      // A value that IndexedDB cannot store throws here. Without the abort, the first part stays.
+      transaction.abort();
+      await finished.catch(() => undefined);
+      throw error;
+    }
+    await finished;
+  }
+
+  /** All keys of one game. An array sorts after each string and number in a key. */
+  private all(gameId: string): IDBKeyRange {
+    return this.keyRange.bound([gameId], [gameId, []]);
+  }
+}

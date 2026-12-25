@@ -56,7 +56,7 @@ Non-goals for version 1:
 |---|---|
 | Hex | 10 km centre to centre, pointy-top |
 | Map box | 9.0 E to 33.0 E, 28.0 N to 38.0 N |
-| Grid | about 227 columns by 128 rows (the map tool sets the exact size) |
+| Grid | 227 columns by 129 rows, 29,283 hexes |
 | Turn | 1 week |
 | Day-step | 1 day; 7 day-steps in a turn |
 | Campaign | 9 September 1940 to 13 May 1943, about 140 turns |
@@ -87,7 +87,7 @@ docs/         this document, milestones, build log, rules, sources.
 ```
 
 Dependency rule: `engine` imports nothing from the other layers. `proto`
-imports only `engine` types. `render` and `ui` read engine state through the
+imports from `engine` only through `src/engine/index`. `render` and `ui` read engine state through the
 app layer. Only `app` imports `ui`.
 
 ### 5.2 Toolchain
@@ -136,6 +136,12 @@ serialize(state: GameState): Uint8Array               // canonical bytes
 deserialize(bytes: Uint8Array): GameState
 hashState(state: GameState): Uint8Array               // SHA-256
 ```
+
+The app registers the map with the engine one time (`registerMap`). The
+state holds the SHA-256 of the map file, so every client uses the same map.
+
+The engine never fails on bad order bytes. It drops each illegal order in
+the same way on every client and records an `order-rejected` event.
 
 `Resolution` holds the new state and an ordered event list. The UI plays the
 event list as the turn replay. `resolveWindow` is a pure function.
@@ -239,7 +245,9 @@ week. The engine resolves all sets together in 7 day-steps.
 ### 8.2 Orders window
 
 An orders window is a run of day-steps between two order points. The normal
-window is 7 days. Either commander-in-chief can declare a battle week before a turn. A
+window is 7 days. Either commander-in-chief can declare a battle week. The declaration is an
+order in that seat's orders for the last window of a week. It applies to the
+next week. A
 battle week has 3 windows: days 1 to 2, days 3 to 4, days 5 to 7. A battle
 week costs 3 mail rounds in place of 1.
 
@@ -408,8 +416,8 @@ shows the record of each seat's command.
 
 A message is a link. The link opens the game and carries the data in the URL
 fragment: `https://shindakun.github.io/cfna/#m=<payload>`. A browser does not
-send the fragment to the web server. The M1 protocol task verifies this
-against the URL and HTTP standards and cites them.
+send the fragment to the web server (RFC 3986 section 3.5, RFC 9110
+section 7.1). `docs/rules/12-mail.md` cites the full evidence.
 
 ### 12.2 Payload
 
@@ -424,9 +432,16 @@ The app measures the link. Under the link budget, it offers the link (copy,
 system share sheet). Over the budget, it offers a `.cfna` file with the same
 bytes. The other players open the file in the app.
 
-The link budget is a setting with a default. The M1 protocol task measures
-real limits (browsers, mail clients, chat clients) and sets the default from
-the evidence. The app always offers the file as an alternative.
+The link budget is a setting. The default is 1,900 characters. The lowest
+documented limits found are 2,000 characters (Discord) and 2,084 (old
+Outlook). A commit link has 242 characters. A reveal with 1 kB of orders
+fits in a link. A reveal with 4 kB of orders fits only when the orders
+compress well. The app always offers the file as an alternative.
+
+The fragment stays out of the HTTP request. The carrier of the link, and
+link-rewriting mail filters, still see it.
+
+The app saves the player's secrets before it shows a commit link.
 
 ### 12.4 Turn protocol
 
@@ -466,25 +481,53 @@ opens one bundle and catches up.
 
 - Each message carries: game id, rules version, window number, seat, and the
   sender's state hash before the window.
-- Each player signs each message with the seat's private key (Ed25519). The
-  M1 protocol task verifies browser support and selects Web Crypto or a
-  library.
+- Each player signs each message with the seat's private key (Ed25519).
+  The library is `@noble/ed25519` 3.3.0: one implementation on every
+  client, and an exportable key for the save file. Its README states that
+  version 3 has no independent audit.
 - The client rejects a message with a bad signature, a wrong window, or a
   second different message for the same seat and phase. It explains why.
 - A state hash mismatch is a desync. The client shows it and offers a full
   log exchange by file to find the first different day-step.
 
-### 12.6 Absent players
+### 12.6 Absent players and faults
 
-A game with many players must survive a player who stops.
+A game with many players must survive a player who stops. Clients cannot
+agree that a seat is absent without a signed message. Every remedy is
+therefore a signed message with consent.
 
-- The commander-in-chief of a side can post `PROXY(k, seat)`: orders for an
-  absent seat on that side for window k. The other side's commander-in-chief
-  must post `CONSENT` before the proxy counts. The game options set a
-  waiting time before a proxy is permitted.
-- The host can post `RESEAT`: a new public key for a seat, with consent from
-  both commanders-in-chief. A new person then holds the seat.
-- An absent seat with no proxy keeps its standing orders.
+Authority: each side's commander-in-chief. If that seat is the absent one,
+the next seat on that side acts for it.
+
+- `PROXY(k, seat)`: the side's authority posts orders for an absent seat for
+  window k. A proxy can state "standing orders only". The other side's
+  authority must post `CONSENT` before the proxy counts.
+- An agreed proxy wins over a late commit from the real seat. The proxy is
+  void if the consenting seat had already revealed without it. Each reveal
+  carries a mask of the proxies it accepts, so that every client decides
+  the same way.
+- A seat that commits and then refuses to reveal gets standing orders only,
+  with consent from both sides.
+- A second, different commit from one seat in an open window blocks that
+  seat until the authorities agree on a proxy. The client keeps both
+  commits as evidence.
+- `RESEAT`: a new public key for a seat, with consent from both authorities.
+  Either authority can post it, so a lost host key does not end the game.
+- The game options set a waiting time before a proxy is permitted. Only the
+  acting clients enforce it, because clocks differ.
+- A side with one seat: the game waits. An invite option permits the other
+  side's commander to declare standing orders alone.
+- A game with 2 seats: one player alone can replace the other player's key.
+  Without this rule a lost device ends the game. The rule also lets a
+  dishonest player take the other seat. The victim sees the `RESEAT`
+  message. The lobby states this before the game starts.
+- If both authorities stop at the same time, the game waits.
+
+The state hash in a message also binds the roster. Message ids do not cover
+the signature, because some browsers make a different signature each time.
+
+`docs/rules/12-mail.md` holds the byte layouts, the rejection codes and the
+evidence for each limit.
 
 ### 12.7 Fog of war
 
