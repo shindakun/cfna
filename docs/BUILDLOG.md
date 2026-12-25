@@ -128,3 +128,24 @@ Shared conventions sent to tracks A and C: direction 0 is east, then
 counter-clockwise; row 0 is north; odd rows shift east; terrain ids follow
 the list order in design 6.2; flag bits follow the table order in 6.4; the
 map file header is 10 bytes.
+
+## 2026-12-25 Drive C: cleanup
+
+The owner ordered: no more use of drive C:, and delete the npm files there.
+
+- Deleted `C:\Users\layto\AppData\Local\npm-cache`: 34,188 files, 2,610.7 MB
+  by file size. Free space on C: rose by 1,824.7 MB.
+- Set the npm user config: `cache=Z:\cache\npm` in `C:\Users\layto\.npmrc`.
+- The command that set the config wrote one more log to the old folder.
+  Deleted it. Two more npm calls did not create the folder again.
+- Sent the drive rule again to the three running M1 agents, with the Git
+  Bash temp variables. `docs/AGENTS.md` now states them.
+
+Checked and not from this project, left in place:
+
+- 153 Visual Studio installer folders in the C: temp folder, 23.0 GB.
+- Scratch folders of other Claude sessions in the C: temp folder, 1.2 GB.
+- Firefox and WebKit builds in `C:\Users\layto\AppData\Local\ms-playwright`.
+
+Cannot move: Claude Code writes its own task output files to the C: temp
+folder. This project's scratch folder there does not exist.

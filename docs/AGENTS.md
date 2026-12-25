@@ -26,6 +26,10 @@ $env:PLAYWRIGHT_BROWSERS_PATH = 'Z:\cache\ms-playwright'
 $env:TEMP = 'Z:\tmp'; $env:TMP = 'Z:\tmp'
 ```
 
+In Git Bash set: `export TMPDIR=/z/tmp TEMP=/z/tmp TMP=/z/tmp`.
+The npm user config on this machine sets the cache to `Z:\cache\npm`.
+Do not use the session scratchpad: it is on drive C:.
+
 Scratch work goes to `Z:\tmp`. Reference clones go to `Z:\tmp`, never into
 the repo. If a tool can write only to C:, stop and report it.
 
