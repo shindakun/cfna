@@ -407,3 +407,35 @@ M4 started with four Opus agents:
 
 Rule from now on: before a push, run the browser tests one time with
 software WebGL and a slowed CPU, because CI has no GPU.
+
+## 2026-12-25 M3 CI fixed; M3 live
+
+- Both M4 agents reproduced their failure with software WebGL and a slowed
+  CPU before the fix.
+- Replay: a real fault. An old autoplay timer fired after "Go to the end"
+  and set the replay back. Old build: wrong in 11 of 60 tries. Fixed build:
+  0 of 60.
+- `moveUnits`: a real fault. The promise did not resolve when the browser
+  drew no frames, as in a hidden tab. It now resolves at most 500 ms after
+  its duration.
+- The orchestrator built the fix in a separate work copy at
+  `Z:\tmp\cfna-hotfix`, because the main folder held unfinished M4 work.
+  One lint error in `tests/e2e/render.spec.ts` line 390 was fixed there.
+- Checked in the work copy: `npm run check` exit 0 (561 tests passed, 1
+  skipped). All browser tests with `CFNA_SOFTWARE_GL=1` and `CI=1`: 93
+  passed, 5 skipped.
+- Commit `7ee9ae7` pushed. CI run 51853347521 passed: 93 browser tests on
+  GitHub. Deploy passed. The live site serves a new bundle.
+- `playwright.config.ts` now reads `CFNA_E2E_PORT` and `CFNA_SOFTWARE_GL`.
+
+M4 Track D (data) reported: 44 equipment models, the scenario "Sidi
+Barrani, December 1940" with 222 units. Open points from its report:
+
+- The Italian order of battle rests on one thesis (Christie 1999, appendix
+  C). The appendix names no source. The thesis bibliography lists two
+  wargame magazine articles. The agent did not open them. The originality
+  rule needs a second source: the Italian army historical office volumes.
+- Most unit strengths are derived from handbooks of 1942 and 1943.
+- British tanks by regiment are divided by a stated rule, not from a
+  source.
+- Many weapon values are stand-ins. Four guns have no penetration value.
