@@ -296,3 +296,21 @@ Open after M2, for M3:
 - Far zoom: names cover some markers on the coast road.
 - `render-lab.html` ships to the site as a development page.
 - Not tested: Firefox, Safari, iOS, a screen reader, a physical phone.
+
+## 2026-12-25 M2 pushed and live; M3 started
+
+- Commit `89bfd09` pushed. CI run 51840499530 passed: 45 browser tests
+  passed on GitHub, 3 skipped. Deploy passed.
+- `https://shindakun.github.io/cfna/` returns status 200 and now serves the
+  M2 app (the page links the web app manifest). The map lab page
+  `render-lab.html` returns status 200.
+
+M3 started with three Opus agents in parallel:
+
+- Track A, `src/engine`: unit and movement rules, seats and commands, the
+  frontier test scenario on the real map.
+- Track B, `src/ui` and `src/app`: order entry, seal and mail for real
+  orders, proxy, consent and reseat screens, turn replay, fog-of-war view.
+- Track C, `src/render`, `src/proto`, `src/store`: keyboard hex cursor,
+  label layout, replay animation, first-frame time, protocol additions, a
+  hostile-input review of the protocol.
