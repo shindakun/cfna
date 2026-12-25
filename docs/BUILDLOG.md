@@ -439,3 +439,16 @@ Barrani, December 1940" with 222 units. Open points from its report:
 - British tanks by regiment are divided by a stated rule, not from a
   source.
 - Many weapon values are stand-ins. Four guns have no penetration value.
+
+## 2026-12-25 M9 backlog written
+
+The owner ordered: record the deferred items for M9. `docs/MILESTONES.md`
+now has the section "M9 backlog". It holds every item that M1, M3 and M4
+deferred to M9: 2 decisions for the owner, the combat model, the movement
+model, equipment and unit data, and the map.
+
+M4 Track A (combat) reported complete. Its report states that the model
+does not match history yet. The backlog holds each point.
+
+Rule from now on: when a milestone defers an item to M9, the orchestrator
+adds it to that section in the same step.
