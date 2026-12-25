@@ -162,3 +162,5 @@ The owner ordered both deletions.
   helper files, about 532 MB). No process ran from it. The Chromium build
   for this project in `Z:\cache\ms-playwright` is in place.
 - Free space on C: is 35.8 GB. It was 12.0 GB before these two deletions.
+- On the owner's order, deleted the 17 JSON-only folders too. No deletion
+  failed. None is still present. They held under 1 KB in total.
