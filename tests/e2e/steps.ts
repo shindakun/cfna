@@ -23,6 +23,10 @@ export function watchErrors(page: Page): string[] {
 export const mapReady = (page: Page): Promise<void> =>
   expect(page.locator('canvas.map')).toHaveAttribute('data-ready', 'yes', { timeout: 30_000 });
 
+/** The map stands still. A slow machine needs more than the normal time for a flight to a unit. */
+export const mapStill = (page: Page): Promise<void> =>
+  expect(page.locator('canvas.map')).not.toHaveAttribute('data-flight', 'yes', { timeout: 30_000 });
+
 /** `test` is the small invented map. `m3-frontier` is the real map. */
 export type ScenarioId = 'test' | 'm3-frontier';
 

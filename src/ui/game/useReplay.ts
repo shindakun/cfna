@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { indexToOffset } from '../../engine/hex';
 import { errorText } from '../hooks';
 import type { Places } from '../places';
@@ -6,7 +6,7 @@ import { Replay, sceneSide } from '../replay';
 import type { Frame } from '../replay';
 import type { GameHandle } from '../services';
 import type { MapHandle } from './MapPane';
-import { FIRST_HEX_PX, revealHex, showHex } from './MapPane';
+import { FIRST_HEX_PX, forgetFlight, revealHex, showHex } from './MapPane';
 
 /** Milliseconds for one frame at each speed. A frame is one beat of the march. */
 export const SPEEDS = [
@@ -94,7 +94,9 @@ export function useReplay(
 
   const frame = replay?.frames[at];
   const base = SPEEDS.find((item) => item.id === speed)!.ms;
-  useEffect(() => {
+  // The cleanup of useEffect waits for a frame. On a slow machine the old timer could fire before it
+  // and take the replay back from the frame that the player selected.
+  useLayoutEffect(() => {
     if (!playing || !replay) return;
     if (at >= replay.frames.length - 1) {
       setPlaying(false);
@@ -102,7 +104,7 @@ export function useReplay(
     }
     const timer = setTimeout(
       () => {
-        setAt(at + 1);
+        setAt((now) => (now === at ? at + 1 : now));
       },
       frame && eventMark(frame) ? base * READ_FACTOR : base,
     );
@@ -127,6 +129,7 @@ export function useReplay(
       show();
       const area = replay.frames.flatMap((item) => item.moves.map((move) => hex(move.to)));
       if (area.length === 0) return;
+      forgetFlight(view);
       view.fitHexes?.(area, false);
       const fit = view.getView();
       view.setView({ ...fit, pixelsPerHex: Math.min(fit.pixelsPerHex, FIRST_HEX_PX) });

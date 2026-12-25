@@ -61,6 +61,8 @@ const MOVE_MS = 320;
 /** Time constant of the glide after a drag. */
 const GLIDE_MS = 325;
 const GLIDE_STOP = 0.02;
+/** A move of counters ends this long after its duration, also with no frame. */
+const MOVE_GRACE_MS = 500;
 const DOUBLE_TAP_ZOOM = 2;
 const KEY_ZOOM = 1.4;
 const KEY_PAN_PX = 120;
@@ -85,6 +87,8 @@ interface UnitMotion {
   readonly duration: number;
   start: number | null;
   readonly finish: () => void;
+  /** Ends the move when the browser draws no frames, for example in a hidden tab. */
+  readonly timer: number;
 }
 
 interface MapLayers {
@@ -303,7 +307,8 @@ export class ThreeMapView implements MapView {
     }
     this.shared.uMove.value = 1;
     return new Promise((resolve) => {
-      this.unitMotion = { duration: durationMs, start: null, finish: resolve };
+      const timer = window.setTimeout(() => this.stopUnitMotion(), durationMs + MOVE_GRACE_MS);
+      this.unitMotion = { duration: durationMs, start: null, finish: resolve, timer };
     });
   }
 
@@ -421,6 +426,20 @@ export class ThreeMapView implements MapView {
   /** The counter under a world point, for the tests. */
   counterAt(world: Point): CounterSprite | null {
     return this.units.counterAt(world, this.camera.pixelsPerHex);
+  }
+
+  /** Ids of the units in a hex, for the tests. */
+  unitsIn(hex: HexRef): number[] {
+    return this.unitsAt(hex);
+  }
+
+  /** The world point where the last frame drew the counter of a unit. The tests use it. */
+  unitPoint(id: number): Point | null {
+    const counter = this.units.counters.find((c) => !c.blank && c.units.includes(id));
+    if (!counter) return null;
+    const { x, y } = counter.drift ?? { x: 0, y: 0 };
+    const { value } = this.shared.uMove;
+    return { x: counter.x + x * value, y: counter.y + y * value };
   }
 
   stats(): RenderStats {
@@ -564,6 +583,7 @@ export class ThreeMapView implements MapView {
     const { unitMotion } = this;
     if (!unitMotion) return;
     this.unitMotion = null;
+    clearTimeout(unitMotion.timer);
     this.shared.uMove.value = 0;
     this.units.endMove();
     this.invalidate();

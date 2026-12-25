@@ -6,6 +6,7 @@ import {
   exchange,
   isPhone,
   mapReady,
+  mapStill,
   moveByKeyboard,
   newHotSeatGame,
   openGame,
@@ -58,8 +59,7 @@ test('a hot-seat game: orders by pointer and by keyboard, the window, and the re
   await expect(hexOf(page)).toHaveText('Hex 152.80');
   if (isPhone(page)) await page.locator('canvas.map').press('Escape');
   await selectUnit(page, AXIS_INFANTRY);
-  // The map glides to the unit.
-  await page.waitForTimeout(600);
+  await mapStill(page);
   const start = await middleOfMap(page);
   await page.getByRole('button', { name: 'Move', exact: true }).click();
   const text = page.getByTestId('plan-text');
@@ -132,7 +132,7 @@ test('a finger draws a move while the sheet is low', async ({ page }) => {
   test.skip(test.info().project.name !== 'phone', 'This test needs a touch screen.');
   await newHotSeatGame(page, 2, 'm3-frontier');
   await selectUnit(page, AXIS_INFANTRY);
-  await page.waitForTimeout(600);
+  await mapStill(page);
   const sheet = page.getByRole('region', { name: 'Game panels' });
   await expect(sheet).toHaveAttribute('data-height', 'peek');
   const start = await middleOfMap(page);

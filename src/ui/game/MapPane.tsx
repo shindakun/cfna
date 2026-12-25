@@ -73,12 +73,28 @@ function covered(canvas: HTMLCanvasElement) {
 interface Flight {
   readonly hex: HexRef;
   readonly target: ViewState;
-  readonly until: number;
+  readonly canvas: HTMLCanvasElement;
 }
 
-/** A flight takes 320 ms in the map view. This is longer, in milliseconds. */
-const FLIGHT_MS = 500;
+/**
+ * The animated moves of the map that did not arrive yet. The map view needs frames for them, and a
+ * slow device gives few frames, so no clock can tell the end. `data-flight` on the canvas shows it.
+ */
 const flights = new WeakMap<MapView, Flight>();
+
+export function forgetFlight(view: MapView): void {
+  flights.get(view)?.canvas.removeAttribute('data-flight');
+  flights.delete(view);
+}
+
+function isAt(now: ViewState, target: ViewState): boolean {
+  const near = 0.01;
+  return (
+    Math.abs(now.centerCol - target.centerCol) < near &&
+    Math.abs(now.centerRow - target.centerRow) < near &&
+    Math.abs(now.pixelsPerHex - target.pixelsPerHex) < near
+  );
+}
 
 /**
  * Ends the flight to a hex that is not on the screen yet. The map view starts a key press in the
@@ -86,8 +102,8 @@ const flights = new WeakMap<MapView, Flight>();
  */
 function endFlight(view: MapView): void {
   const flight = flights.get(view);
-  flights.delete(view);
-  if (!flight || performance.now() > flight.until || view.hexToScreen(flight.hex)) return;
+  forgetFlight(view);
+  if (!flight || view.hexToScreen(flight.hex)) return;
   view.setView(flight.target, false);
 }
 
@@ -101,15 +117,23 @@ export function showHex(
   const now = view.getView();
   const pixelsPerHex = first ? Math.max(now.pixelsPerHex, FIRST_HEX_PX) : now.pixelsPerHex;
   const cover = covered(canvas);
-  const target: ViewState = {
+  const wanted: ViewState = {
     centerCol: hex.col + (cover.right - cover.left) / 2 / pixelsPerHex,
     centerRow: hex.row + (cover.bottom - cover.top) / 2 / (pixelsPerHex * ROW_HEIGHT),
     pixelsPerHex,
   };
   // The map view reads the setting of the device. This is the setting of the app.
   const animate = !first && document.documentElement.dataset['motion'] !== 'reduced';
-  if (animate) flights.set(view, { hex, target, until: performance.now() + FLIGHT_MS });
-  view.setView(target, animate);
+  forgetFlight(view);
+  view.setView(wanted, false);
+  if (!animate) return;
+  // The map view keeps the map on the screen, so the end can differ from the wanted view.
+  const target = view.getView();
+  if (isAt(now, target)) return;
+  view.setView(now, false);
+  flights.set(view, { hex, target, canvas });
+  canvas.dataset['flight'] = 'yes';
+  view.setView(target, true);
 }
 
 /** Shows a hex only when a panel covers it, or when it is off the screen. */
@@ -194,7 +218,9 @@ export function MapPane(props: {
         onReady: () => {
           if (!closed) setState('ready');
         },
-        onViewChange: () => {
+        onViewChange: (now) => {
+          const flight = mounted && flights.get(mounted);
+          if (mounted && flight && isAt(now, flight.target)) forgetFlight(mounted);
           drawLabels.current();
         },
       });
@@ -264,13 +290,22 @@ export function MapPane(props: {
   return (
     <div
       class="map-frame"
-      onPointerDownCapture={drag.down}
+      onWheelCapture={() => {
+        if (view) forgetFlight(view);
+      }}
+      onPointerDownCapture={(event) => {
+        // The finger takes the map out of its flight.
+        if (view) forgetFlight(view);
+        drag.down(event);
+      }}
       onPointerMoveCapture={drag.move}
       onPointerUpCapture={drag.up}
       onPointerCancelCapture={drag.cancel}
       onTouchStartCapture={drag.hold}
       onKeyDownCapture={(event) => {
-        if (view && (event.key.startsWith('Arrow') || event.key === 'Enter')) endFlight(view);
+        if (!view) return;
+        if (event.key.startsWith('Arrow') || event.key === 'Enter') endFlight(view);
+        else if (event.key === '+' || event.key === '-') forgetFlight(view);
       }}
     >
       <canvas

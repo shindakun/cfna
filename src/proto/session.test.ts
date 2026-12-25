@@ -370,6 +370,75 @@ describe('rejections', () => {
     });
   });
 
+  it('reports a full log to a new player with the final result of each message', async () => {
+    const game = await startGame(3);
+    for (let window = 0; window < 2; window++) {
+      await commitAll(game, [0, 1, 2]);
+      await sync(game);
+    }
+    await commitAll(game, [1]);
+    await sync(game);
+    const session = await Session.open(
+      client(game, 0).inviteMessage().bytes,
+      game.ports('late player'),
+    );
+    const { results, resolved } = await session.receiveMany(game.thread);
+    expect(resolved).toHaveLength(2);
+    expect(session.status().seats[1]?.commit).toBe('held');
+    // The session holds the invite from the start.
+    expect(results.map(codeOf)).toEqual(['duplicate', ...results.slice(1).map(() => 'accepted')]);
+  });
+
+  it('still reports a real state mismatch in a full log', async () => {
+    const game = await startGame(2);
+    const wrong = (seat: number) =>
+      forge(game, seat, { ...commitBody(client(game, seat)), stateHash: random(32) } as Body);
+    const first = wrong(1);
+    await commitAll(game, [0, 1]);
+    await sync(game);
+    const second = wrong(1);
+    // A commit for a window that did not open yet waits.
+    const later = forge(game, 1, commitBody(client(game, 1)), { window: 2 });
+    const invite = client(game, 0).inviteMessage().bytes;
+    const session = await Session.open(invite, game.ports('late player'));
+    const { results } = await session.receiveMany([
+      first.bytes,
+      second.bytes,
+      later.bytes,
+      ...game.thread.slice(1),
+    ]);
+    expect(results.slice(0, 3).map(codeOf)).toEqual([
+      'held:state-mismatch',
+      'held:state-mismatch',
+      'held',
+    ]);
+    expect(results.slice(3).every((result) => result.status === 'accepted')).toBe(true);
+    expect(session.status().seats[1]).toMatchObject({
+      commit: 'state-mismatch',
+      waitingFor: 'resync',
+    });
+  });
+
+  it('gives the final result of proxies, consents and reveals in one batch', async () => {
+    const game = await startGame(3);
+    await commitAll(game, [0, 1]);
+    game.clock.addHours(48);
+    await sync(game, [client(game, 0), client(game, 1)]);
+    const proxy = last(post(game, await client(game, 0).createProxy(2, utf8('proxy'))));
+    await client(game, 1).receive(proxy.bytes);
+    post(game, await client(game, 1).createConsent(proxy.id));
+    await sync(game, [client(game, 0), client(game, 1)]);
+    const late = last([...(await client(game, 2).createCommit(2, utf8('late'))).outgoing]);
+    const invite = client(game, 0).inviteMessage().bytes;
+    const session = await Session.open(invite, game.ports('late player'));
+    const { results } = await session.receiveMany([late.bytes, ...game.thread.slice(1)]);
+    expect(session.currentWindow).toBe(1);
+    expect(results.map(codeOf)).toEqual([
+      'rejected:proxy-counts',
+      ...results.slice(1).map(() => 'accepted'),
+    ]);
+  });
+
   it('rejects an action without authority', async () => {
     const game = await startGame(5);
     const session = client(game, 0);

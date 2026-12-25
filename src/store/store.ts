@@ -25,6 +25,17 @@ export interface StoredSnapshot {
   readonly bytes: Uint8Array;
 }
 
+/**
+ * Orders that a seat did not seal yet. A draft belongs to one position. The caller compares
+ * `position` with the position of the game and ignores an old draft.
+ */
+export interface StoredDraft {
+  readonly seat: number;
+  readonly position: string;
+  /** The caller chooses the format. The store does not read it. */
+  readonly bytes: Uint8Array;
+}
+
 /** One change of a game. The store writes all parts, or none. */
 export interface GameChange {
   readonly game: GameRecord;
@@ -35,12 +46,16 @@ export interface GameChange {
   readonly dropSnapshotsFrom?: number;
   /** Deletes all messages first. Use it to adopt the log of a different player. */
   readonly replaceMessages?: boolean;
+  /** Replaces the drafts of all seats. Without it the drafts stay. */
+  readonly drafts?: readonly StoredDraft[];
 }
 
 export interface SavedGame {
   readonly game: GameRecord;
   readonly messages: readonly StoredMessage[];
   readonly snapshots: readonly StoredSnapshot[];
+  /** One for each seat, sorted by seat. `load` always sets this field. */
+  readonly drafts?: readonly StoredDraft[];
 }
 
 /**
@@ -56,6 +71,12 @@ export interface GameStore {
   getMessages(gameId: string): Promise<StoredMessage[]>;
   getSnapshot(gameId: string, window: number): Promise<StoredSnapshot | null>;
   latestSnapshot(gameId: string): Promise<StoredSnapshot | null>;
+  /** Sorted by seat. */
+  getDrafts(gameId: string): Promise<StoredDraft[]>;
+  /** Replaces the draft of one seat. It writes nothing when the store does not hold the game. */
+  saveDraft(gameId: string, draft: StoredDraft): Promise<void>;
+  /** Deletes the draft of one seat, or the drafts of all seats. */
+  deleteDrafts(gameId: string, seat?: number): Promise<void>;
   /** All parts from one moment. Snapshots come in window order. */
   load(gameId: string): Promise<SavedGame | null>;
   deleteGame(gameId: string): Promise<void>;
@@ -65,10 +86,12 @@ export interface GameStore {
 export const SAVE_EXTENSION = '.cfnasave';
 export const MAX_SAVE_BYTES = 256 * 1024 * 1024;
 const SAVE_MAGIC = utf8('CFNS');
-const SAVE_VERSION = 1;
+/** Version 2 adds the drafts at the end of the body. This build also reads version 1. */
+const SAVE_VERSION = 2;
 const CHECK_BYTES = 32;
 const MAX_NAME_BYTES = 256;
 const MAX_KEY_BYTES = 200;
+const MAX_POSITION_BYTES = 1024;
 
 /** A game name with no control or direction marks, cut to the limit of the save file. */
 function plainName(name: string): string {
@@ -79,7 +102,7 @@ function plainName(name: string): string {
 
 /** Encodes a full save file. It holds the private keys, so the player must not share it. */
 export function encodeSave(saved: SavedGame): Uint8Array {
-  const { game, messages, snapshots } = saved;
+  const { game, messages, snapshots, drafts = [] } = saved;
   const writer = new ByteWriter()
     .text(game.gameId)
     .text(plainName(game.name))
@@ -90,6 +113,8 @@ export function encodeSave(saved: SavedGame): Uint8Array {
   for (const message of messages) writer.text(message.id).blob(message.bytes);
   writer.varint(snapshots.length);
   for (const snapshot of snapshots) writer.varint(snapshot.window).blob(snapshot.bytes);
+  writer.varint(drafts.length);
+  for (const draft of drafts) writer.varint(draft.seat).text(draft.position).blob(draft.bytes);
   const body = writer.finish();
   return concat(SAVE_MAGIC, Uint8Array.of(SAVE_VERSION), sha256(body), compress(body));
 }
@@ -100,7 +125,8 @@ export function decodeSave(file: Uint8Array, limit = MAX_SAVE_BYTES): SavedGame 
     throw new ProtoError('wrong-magic');
   }
   head.fixed(SAVE_MAGIC.length);
-  if (head.u8() !== SAVE_VERSION) throw new ProtoError('wrong-wire-version');
+  const version = head.u8();
+  if (version < 1 || version > SAVE_VERSION) throw new ProtoError('wrong-wire-version');
   const check = head.fixed(CHECK_BYTES);
   const body = expand(file.subarray(head.offset), limit);
   if (!equalBytes(sha256(body), check)) throw new ProtoError('malformed', 'checksum');
@@ -123,8 +149,13 @@ export function decodeSave(file: Uint8Array, limit = MAX_SAVE_BYTES): SavedGame 
   for (let left = reader.varint(); left > 0; left--) {
     snapshots.push({ window: reader.varint(), bytes: reader.blob() });
   }
+  const drafts: StoredDraft[] = [];
+  for (let left = version < 2 ? 0 : reader.varint(); left > 0; left--) {
+    const seat = reader.varint();
+    drafts.push({ seat, position: reader.text(MAX_POSITION_BYTES), bytes: reader.blob() });
+  }
   reader.end();
-  return { game, messages, snapshots };
+  return { game, messages, snapshots, drafts };
 }
 
 export async function exportSave(store: GameStore, gameId: string): Promise<Uint8Array> {
@@ -150,15 +181,16 @@ export async function importSave(
   file: Uint8Array,
   options: { readonly replace?: boolean } = {},
 ): Promise<GameRecord> {
-  const { game, messages, snapshots } = decodeSave(file);
+  const { game, messages, snapshots, drafts = [] } = decodeSave(file);
   if ((await store.getGame(game.gameId)) !== null && options.replace !== true) {
     throw new GameExistsError(game.gameId);
   }
-  // The messages, the secrets and the last snapshot go in as one change.
+  // The messages, the secrets, the drafts and the last snapshot go in as one change.
   const last = snapshots.at(-1);
   await store.save({
     game,
     messages,
+    drafts,
     replaceMessages: true,
     dropSnapshotsFrom: 0,
     ...(last === undefined ? {} : { snapshot: last }),

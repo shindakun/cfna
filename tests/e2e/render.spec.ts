@@ -3,6 +3,8 @@ import type { Lab } from '../../src/render/labTypes';
 
 // The lab page shows the map view with synthetic counters. It must be an input of the build.
 const LAB = '/cfna/render-lab.html?bare';
+/** CFNA_SLOW=6 makes the page 6 times slower. The CI runners have no GPU, so they are slow too. */
+const CPU_RATE = Number(process.env.CFNA_SLOW ?? 1);
 const TOBRUK = { col: 141, row: 76 };
 const OPEN_SEA = { col: 100, row: 45 };
 
@@ -14,6 +16,9 @@ interface Point {
   readonly y: number;
 }
 
+// The CI runners draw WebGL in software. One test then takes up to 20 seconds.
+test.describe.configure({ timeout: 90_000 });
+
 const errorsOf = new WeakMap<Page, string[]>();
 
 test.beforeEach(async ({ page }) => {
@@ -23,8 +28,12 @@ test.beforeEach(async ({ page }) => {
     if (message.type() === 'error') errors.push(message.text());
   });
   page.on('pageerror', (error) => errors.push(error.message));
+  if (CPU_RATE > 1) {
+    const session = await page.context().newCDPSession(page);
+    await session.send('Emulation.setCPUThrottlingRate', { rate: CPU_RATE });
+  }
   await page.goto(LAB);
-  await expect(page.locator('canvas[data-ready]')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('canvas[data-ready]')).toBeVisible({ timeout: 45_000 });
   await setView(page, TOBRUK, 40, 0);
 });
 
@@ -309,40 +318,84 @@ async function threeUnits(page: Page): Promise<void> {
   });
 }
 
-test('moveUnits moves counters and resolves at the end', async ({ page }) => {
+test('moveUnits slides a counter from the old hex to the new hex', async ({ page }) => {
+  const from = { col: 141, row: 79 };
+  const to = { col: 145, row: 82 };
   for (const px of [12, 40, 90]) {
-    await setView(page, { col: 141, row: 79 }, px, 0);
+    await setView(page, from, px, 0);
     await threeUnits(page);
-    const result = await page.evaluate(async () => {
+    const pointOf = (id: number) =>
+      page.evaluate((unit) => (window as unknown as LabWindow).lab.view.unitPoint(unit), id);
+    await expect.poll(() => pointOf(1)).not.toBeNull();
+    const start = (await pointOf(1))!;
+    // The slide is much longer than the test, so a slow computer also sees the counter on its way.
+    await page.evaluate((target) => {
       const { view } = (window as unknown as LabWindow).lab;
-      const frames = view.stats().frames;
-      const start = performance.now();
-      const moves = [
-        { id: 1, to: { col: 145, row: 82 } },
-        { id: 99, to: { col: 1, row: 1 } },
-      ];
-      await view.moveUnits(moves, 300);
-      const time = performance.now() - start;
-      // A new move stops the old one, and the old promise resolves.
-      const first = view.moveUnits([{ id: 2, to: { col: 139, row: 78 } }], 60_000);
-      const second = view.moveUnits([{ id: 3, to: { col: 140, row: 82 } }], 0);
-      await Promise.all([first, second]);
-      return { time, frames: view.stats().frames - frames };
-    });
-    expect(result.time).toBeGreaterThan(280);
-    expect(result.frames).toBeGreaterThan(5);
-    if (px !== 40) continue;
-    for (const [id, hex] of [
-      [1, { col: 145, row: 82 }],
-      [2, { col: 139, row: 78 }],
-      [3, { col: 140, row: 82 }],
-    ] as const) {
-      const at = await screenOf(page, hex);
-      await page.mouse.click(at.x, at.y);
-      expect((await readPicks(page)).at(-1)).toEqual({ hex, units: [id] });
-      await page.waitForTimeout(350);
-    }
+      const state = window as unknown as { moveEnded: boolean };
+      state.moveEnded = false;
+      void view.moveUnits([{ id: 1, to: target }], 60_000).then(() => (state.moveEnded = true));
+    }, to);
+    const ended = () =>
+      page.evaluate(() => (window as unknown as { moveEnded: boolean }).moveEnded);
+    await expect.poll(async () => (await pointOf(1))!.x).toBeGreaterThan(start.x);
+    const early = (await pointOf(1))!;
+    await expect.poll(async () => (await pointOf(1))!.x).toBeGreaterThan(early.x);
+    expect(await ended()).toBe(false);
+
+    // The next call stops the slide. The old promise resolves and the counter is at its new hex.
+    await page.evaluate(() => (window as unknown as LabWindow).lab.view.moveUnits([], 0));
+    await expect.poll(ended).toBe(true);
+    const last = (await pointOf(1))!;
+    expect(last.x).toBeCloseTo(to.col, 5);
+    expect(last.y).toBeCloseTo((-to.row * Math.sqrt(3)) / 2, 5);
+    expect(early.x).toBeLessThan(last.x);
   }
+});
+
+test('moveUnits resolves at the end, with an unknown unit and with a new move', async ({
+  page,
+}) => {
+  await setView(page, { col: 141, row: 79 }, 40, 0);
+  await threeUnits(page);
+  await page.evaluate(async () => {
+    const { view } = (window as unknown as LabWindow).lab;
+    const moves = [
+      { id: 1, to: { col: 145, row: 82 } },
+      { id: 99, to: { col: 1, row: 1 } },
+    ];
+    await view.moveUnits(moves, 300);
+    // A new move stops the old one, and the old promise resolves.
+    const first = view.moveUnits([{ id: 2, to: { col: 139, row: 78 } }], 60_000);
+    const second = view.moveUnits([{ id: 3, to: { col: 140, row: 82 } }], 0);
+    await Promise.all([first, second]);
+  });
+  for (const [id, hex] of [
+    [1, { col: 145, row: 82 }],
+    [2, { col: 139, row: 78 }],
+    [3, { col: 140, row: 82 }],
+  ] as const) {
+    const at = await screenOf(page, hex);
+    await page.mouse.click(at.x, at.y);
+    await expect.poll(async () => (await readPicks(page)).at(-1)).toEqual({ hex, units: [id] });
+    await page.waitForTimeout(350);
+  }
+});
+
+test('moveUnits resolves when the browser draws no frames', async ({ page }) => {
+  await threeUnits(page);
+  const units = await page.evaluate(async () => {
+    const { view } = (window as unknown as LabWindow).lab;
+    // The frame that waits now can still come. No later one does, as in a hidden tab.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const real = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = () => 1;
+    const { frames } = view.stats();
+    await view.moveUnits([{ id: 1, to: { col: 145, row: 82 } }], 200);
+    const drawn = view.stats().frames - frames;
+    Object.assign(window, { requestAnimationFrame: real });
+    return { drawn, at: view.unitsIn({ col: 145, row: 82 }) };
+  });
+  expect(units).toEqual({ drawn: 0, at: [1] });
 });
 
 test('reduced motion makes the counters jump', async ({ page }) => {
@@ -351,10 +404,10 @@ test('reduced motion makes the counters jump', async ({ page }) => {
   const time = await page.evaluate(async () => {
     const start = performance.now();
     const { view } = (window as unknown as LabWindow).lab;
-    await view.moveUnits([{ id: 1, to: { col: 145, row: 82 } }], 5000);
+    await view.moveUnits([{ id: 1, to: { col: 145, row: 82 } }], 60_000);
     return performance.now() - start;
   });
-  expect(time).toBeLessThan(1000);
+  expect(time).toBeLessThan(5000);
 });
 
 test('a flash shows for one second and then costs no frames', async ({ page }) => {
@@ -365,17 +418,27 @@ test('a flash shows for one second and then costs no frames', async ({ page }) =
       y: at.y - 6,
     });
   const before = await pixel();
-  await page.evaluate(async () => {
-    const { view } = (window as unknown as LabWindow).lab;
-    view.flash({ col: 142, row: 80 }, 'stop');
-    await new Promise((resolve) => setTimeout(resolve, 350));
-  });
-  expect(await pixel()).not.toEqual(before);
+  // One call does all steps, because a flash can end before a slow browser answers the test.
+  const seen = await page.evaluate(
+    async ({ p, old }) => {
+      const { view } = (window as unknown as LabWindow).lab;
+      const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+      for (let attempt = 0; attempt < 10; attempt++) {
+        view.flash({ col: 142, row: 80 }, 'stop');
+        while (view.stats().flashes > 0) {
+          await nextFrame();
+          if (view.readPixel(p).some((value, i) => value !== old[i])) return true;
+        }
+      }
+      return false;
+    },
+    { p: { x: at.x + 9, y: at.y - 6 }, old: before },
+  );
+  expect(seen).toBe(true);
   await expect
     .poll(() => page.evaluate(() => (window as unknown as LabWindow).lab.view.stats().flashes))
     .toBe(0);
-  await page.waitForTimeout(200);
-  expect(await pixel()).toEqual(before);
+  await expect.poll(pixel).toEqual(before);
 });
 
 test('the view reports the first frame one time for each map', async ({ page }) => {
@@ -410,7 +473,7 @@ test('the first frame uses the shaders that the view compiled before', async ({ 
 
 test('the first view shows the side of the player on a phone', async ({ page }) => {
   await page.goto(`${LAB}&first`);
-  await expect(page.locator('canvas[data-ready]')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('canvas[data-ready]')).toBeVisible({ timeout: 45_000 });
   await page.evaluate(() => (window as unknown as LabWindow).lab.setCount(300));
   const { pixelsPerHex } = await readView(page);
   if (page.viewportSize()!.width < 720) expect(pixelsPerHex).toBeGreaterThan(7);
@@ -449,6 +512,7 @@ test('the store keeps a game in the IndexedDB of the browser', async ({ page }) 
       { id: `${'01'.repeat(32)}:${'cd'.repeat(16)}`, bytes: bytes(3, 300) },
     ],
     snapshot: bytes(4, 100_000),
+    draft: { seat: 2, position: 'p1', bytes: bytes(5, 60) },
   };
   const read = () =>
     page.evaluate(async (id) => {
@@ -462,6 +526,7 @@ test('the store keeps a game in the IndexedDB of the browser', async ({ page }) 
           name: game.game.name,
           secrets: [...game.game.secrets],
           messages: game.messages.map((m) => ({ id: m.id, bytes: [...m.bytes] })),
+          drafts: game.drafts?.map((d) => ({ ...d, bytes: [...d.bytes] })),
           snapshot: latest && { window: latest.window, bytes: [...latest.bytes] },
         }
       );
@@ -470,10 +535,11 @@ test('the store keeps a game in the IndexedDB of the browser', async ({ page }) 
     name: 'Tobruk by mail',
     secrets: saved.secrets,
     messages: saved.messages,
+    drafts: [saved.draft],
     snapshot: { window: 3, bytes: saved.snapshot },
   };
 
-  await page.evaluate(async ({ id, secrets, messages, snapshot }) => {
+  await page.evaluate(async ({ id, secrets, messages, snapshot, draft }) => {
     const db = await (window as unknown as LabWindow).lab.store.open('e2e');
     await db.save({
       game: {
@@ -486,10 +552,11 @@ test('the store keeps a game in the IndexedDB of the browser', async ({ page }) 
       messages: messages.map((m) => ({ id: m.id, bytes: Uint8Array.from(m.bytes) })),
       snapshot: { window: 3, bytes: Uint8Array.from(snapshot) },
     });
+    await db.saveDraft(id, { ...draft, bytes: Uint8Array.from(draft.bytes) });
     db.close();
   }, saved);
   await page.reload();
-  await expect(page.locator('canvas[data-ready]')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('canvas[data-ready]')).toBeVisible({ timeout: 45_000 });
   expect(await read()).toEqual(expected);
 
   // Export, delete, import.
@@ -511,7 +578,7 @@ test('the store keeps a game in the IndexedDB of the browser', async ({ page }) 
   const upgrade = await page.evaluate(async (id) => {
     const { store } = (window as unknown as LabWindow).lab;
     const db = await store.open('e2e');
-    const request = indexedDB.open('e2e', 2);
+    const request = indexedDB.open('e2e', 3);
     const newer = await new Promise<IDBDatabase>((resolve, reject) => {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(new Error('The upgrade failed.'));
@@ -535,13 +602,63 @@ test('the store keeps a game in the IndexedDB of the browser', async ({ page }) 
   expect(upgrade).toEqual({ count: 2, old: 'InvalidStateError', again: 'StoreVersionError' });
 });
 
+test('the store upgrades the database of the M3 build', async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const id = 'cd'.repeat(16);
+    const old = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('e2e-m3', 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('games', { keyPath: 'gameId' });
+        request.result.createObjectStore('messages', { keyPath: ['gameId', 'id'] });
+        request.result.createObjectStore('snapshots', { keyPath: ['gameId', 'window'] });
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(new Error('The M3 database did not open.'));
+    });
+    const transaction = old.transaction(['games', 'messages', 'snapshots'], 'readwrite');
+    const game = {
+      gameId: id,
+      name: 'M3',
+      rulesVersion: 2,
+      updatedAt: 1,
+      secrets: Uint8Array.of(1),
+    };
+    transaction.objectStore('games').put(game);
+    transaction.objectStore('messages').put({ gameId: id, id: '01', bytes: Uint8Array.of(2) });
+    transaction.objectStore('snapshots').put({ gameId: id, window: 4, bytes: Uint8Array.of(3) });
+    await new Promise((resolve) => (transaction.oncomplete = resolve));
+    // The connection closes itself when the new build asks for the upgrade, as the M3 build does.
+    old.onversionchange = () => old.close();
+    const db = await (window as unknown as LabWindow).lab.store.open('e2e-m3');
+    await db.saveDraft(id, { seat: 1, position: 'p', bytes: Uint8Array.of(9) });
+    const all = await db.load(id);
+    db.close();
+    return (
+      all && {
+        name: all.game.name,
+        messages: all.messages.map((m) => [m.id, ...m.bytes]),
+        snapshots: all.snapshots.map((s) => [s.window, ...s.bytes]),
+        drafts: all.drafts?.map((d) => [d.seat, d.position, ...d.bytes]),
+      }
+    );
+  });
+  expect(result).toEqual({
+    name: 'M3',
+    messages: [['01', 2]],
+    snapshots: [[4, 3]],
+    drafts: [[1, 'p', 9]],
+  });
+});
+
 test('no frame runs while nothing changes', async ({ page }) => {
-  await page.waitForTimeout(300);
   const frames = () =>
     page.evaluate(() => (window as unknown as LabWindow).lab.view.stats().frames);
-  const before = await frames();
-  await page.waitForTimeout(500);
-  expect(await frames()).toBe(before);
+  // A slow browser can still draw the last change. A view with an endless loop never passes.
+  await expect(async () => {
+    const before = await frames();
+    await page.waitForTimeout(500);
+    expect(await frames()).toBe(before);
+  }).toPass({ timeout: 15_000 });
 });
 
 test('the map comes back after a lost context', async ({ page }) => {

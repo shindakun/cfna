@@ -27,6 +27,9 @@ export type UnitKind =
 export type UnitEchelon =
   'battery' | 'company' | 'battalion' | 'regiment' | 'brigade' | 'division' | 'corps' | 'army';
 
+/** The condition of a unit. The view marks each one with a shape, not only with a colour. */
+export type UnitStatus = 'reduced' | 'broken' | 'dug-in' | 'reserve';
+
 /** One counter on the map. The app builds this list from the engine's side view. */
 export interface UnitSprite {
   readonly id: number;
@@ -44,6 +47,8 @@ export interface UnitSprite {
   readonly formation: number;
   /** Short name of the parent formation, for example '7 Armd'. A far marker shows it. */
   readonly formationLabel?: string;
+  /** Marks on the counter. With none, or an empty list, the counter has no mark. */
+  readonly status?: readonly UnitStatus[];
 }
 
 /** One step of a counter in a replay. */
@@ -76,6 +81,31 @@ export interface PathOverlay {
   readonly id: number;
   readonly hexes: readonly HexRef[];
   readonly style: 'move' | 'attack' | 'supply' | 'preview';
+}
+
+/** planned: an order of this player. active: the replay shows it now. done: it has a result. */
+export type CombatState = 'planned' | 'active' | 'done';
+
+/** One combat: arrows from the attacker hexes and a mark on the defender hex. */
+export interface CombatMark {
+  readonly id: number;
+  readonly defender: HexRef;
+  readonly attackers: readonly HexRef[];
+  readonly state: CombatState;
+}
+
+/** A short text in a hex, for example the day of arrival. */
+export interface HexLabel {
+  readonly hex: HexRef;
+  /** 1 to 4 letters or digits. */
+  readonly text: string;
+}
+
+/** A line round all hexes that are not further than `radius` hexes from `hex`. */
+export interface RangeMark {
+  readonly hex: HexRef;
+  /** In hexes, 0 or more. 0 is the hex alone. */
+  readonly radius: number;
 }
 
 export interface PickResult {
@@ -126,6 +156,15 @@ export interface MapView {
   moveUnits?(moves: readonly UnitMove[], durationMs: number): Promise<void>;
   /** Shows a mark on a hex for about one second. */
   flash?(hex: HexRef, kind: FlashKind): void;
+  /** Replaces all combat marks. An empty list removes them. */
+  setCombats?(combats: readonly CombatMark[]): void;
+  /**
+   * Replaces all hex texts. The view puts each text at a free place in its hex, so that it covers no
+   * counter and no place name. A text with no free place does not show. No text shows at far zoom.
+   */
+  setHexLabels?(labels: readonly HexLabel[]): void;
+  /** Replaces all range lines, for example the reaction radius of a reserve. */
+  setRanges?(ranges: readonly RangeMark[]): void;
   /** Call when the canvas size changed. The view also watches its own size. */
   resize(): void;
   dispose(): void;

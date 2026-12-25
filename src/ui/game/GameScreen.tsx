@@ -36,7 +36,7 @@ import {
 import { CommandDialog } from './CommandDialog';
 import { EndDialog } from './EndDialog';
 import { MailPanel, mailState } from './MailPanel';
-import { MapPane, NOTHING, showHex } from './MapPane';
+import { MapPane, NOTHING, forgetFlight, showHex } from './MapPane';
 import type { MapHandle, Selection, Shortcut } from './MapPane';
 import { NextStep } from './NextStep';
 import { OrderBar } from './OrderBar';
@@ -196,6 +196,7 @@ export function GameScreen(props: { game: GameHandle; model: GameModel; view: Ga
     if (tab !== 'unit') selectTab('unit');
     if (!wide) setHeight('peek');
     const hexes = view.side.units.filter((unit) => units.includes(unit.id));
+    if (map) forgetFlight(map.view);
     map?.view.fitHexes?.(
       hexes.map((unit) => indexToOffset(view, unit.hex)),
       true,

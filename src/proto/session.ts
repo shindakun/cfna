@@ -485,7 +485,16 @@ export class Session {
       this.badLeft = Infinity;
       for (const window of [...this.changed]) this.checkHistory(window);
       const rewound = this.rewind();
-      return { results, rewound, ...(await this.advance()) };
+      const moved = await this.advance();
+      // `take` reads each message before the game moves. A full log therefore shows its messages as
+      // waiting, or as messages for a different state. The state of each window is known only now.
+      for (const { index, entry } of entries) {
+        const { status, code } = results[index]!;
+        if (status !== 'held' || (code !== undefined && code !== 'state-mismatch')) continue;
+        const verdict = this.settledVerdict(entry);
+        if (verdict !== null) results[index] = describe(entry, verdict);
+      }
+      return { results, rewound, ...moved };
     });
   }
   // Lobby actions
@@ -1017,6 +1026,46 @@ export class Session {
   /** A PROXY or CONSENT for a closed window. It can change what counted there. */
   private lateAuthorityVerdict(window: number): Verdict {
     return this.checkHistory(window) ? hold('history-changed') : reject('wrong-window');
+  }
+
+  /**
+   * The verdict on a held message after the game moved. It compares the message with the position of
+   * its own window, so a real state mismatch keeps its code. Null keeps the first verdict.
+   */
+  private settledVerdict(entry: SignedMessage): Verdict | null {
+    if (this.roster === null || this.pool.get(entry.id) === undefined) return null;
+    if (isKind(entry, 'RESEAT')) {
+      return this.reseats.some(({ id }) => id === entry.id) ? ACCEPTED : null;
+    }
+    const isTurn =
+      isKind(entry, 'COMMIT') ||
+      isKind(entry, 'REVEAL') ||
+      isKind(entry, 'PROXY') ||
+      isKind(entry, 'CONSENT');
+    if (!isTurn) return null;
+    const { window, sender, stateHash } = entry.message;
+    if (this.isOver && window >= this.window) return reject('game-over');
+    if (window > this.window) return HELD;
+    const position = window === this.window ? this.position : this.history[window]?.position;
+    if (position === undefined) return null;
+    if (!equalBytes(stateHash, position)) return hold('state-mismatch');
+    if (isKind(entry, 'PROXY')) {
+      const { target } = entry.message;
+      return this.proxyFor(target, window, position)?.id === entry.id ? ACCEPTED : HELD;
+    }
+    if (isKind(entry, 'CONSENT')) {
+      const target = this.pool.get(toHex(entry.message.targetId));
+      if (target === undefined || !isKind(target, 'PROXY')) return HELD;
+      if (this.voided(target, true)) return reject('consent-too-late');
+      const counts = this.proxyFor(target.message.target, window, position) !== null;
+      return counts ? ACCEPTED : HELD;
+    }
+    if (this.proxyFor(sender, window, position) !== null) return reject('proxy-counts');
+    if (isKind(entry, 'COMMIT')) return ACCEPTED;
+    const commits = this.slot('COMMIT', entry);
+    if (commits.length === 0) return HELD;
+    const opens = commits.some((commit) => this.matches(entry, commit));
+    return opens ? ACCEPTED : reject('reveal-mismatch');
   }
 
   /** Returns false when the waiting list has no space for this sender. */

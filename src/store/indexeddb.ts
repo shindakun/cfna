@@ -3,18 +3,24 @@ import type {
   GameRecord,
   GameStore,
   SavedGame,
+  StoredDraft,
   StoredMessage,
   StoredSnapshot,
 } from './store';
 
 const DATABASE = 'cfna';
-const VERSION = 1;
+const VERSION = 2;
 const GAMES = 'games';
 const MESSAGES = 'messages';
 const SNAPSHOTS = 'snapshots';
+const DRAFTS = 'drafts';
+const ALL = [GAMES, MESSAGES, SNAPSHOTS, DRAFTS];
 
 type MessageRow = StoredMessage & { readonly gameId: string };
 type SnapshotRow = StoredSnapshot & { readonly gameId: string };
+type DraftRow = StoredDraft & { readonly gameId: string };
+
+const toDraft = ({ seat, position, bytes }: DraftRow): StoredDraft => ({ seat, position, bytes });
 
 export interface IndexedDbPorts {
   readonly factory: IDBFactory;
@@ -81,6 +87,7 @@ export class IndexedDbStore implements GameStore {
         db.createObjectStore(MESSAGES, { keyPath: ['gameId', 'id'] });
         db.createObjectStore(SNAPSHOTS, { keyPath: ['gameId', 'window'] });
       }
+      if (oldVersion < 2) db.createObjectStore(DRAFTS, { keyPath: ['gameId', 'seat'] });
     };
     let db: IDBDatabase;
     try {
@@ -95,7 +102,7 @@ export class IndexedDbStore implements GameStore {
   }
 
   async save(change: GameChange): Promise<void> {
-    const { game, messages = [], snapshot, dropSnapshotsFrom, replaceMessages } = change;
+    const { game, messages = [], snapshot, dropSnapshotsFrom, replaceMessages, drafts } = change;
     const { gameId } = game;
     await this.write((transaction) => {
       transaction.objectStore(GAMES).put(game);
@@ -110,6 +117,11 @@ export class IndexedDbStore implements GameStore {
         snapshotStore.delete(this.keyRange.bound([gameId, dropSnapshotsFrom], [gameId, []]));
       }
       if (snapshot !== undefined) snapshotStore.put({ gameId, ...snapshot } satisfies SnapshotRow);
+      if (drafts !== undefined) {
+        const draftStore = transaction.objectStore(DRAFTS);
+        draftStore.delete(this.all(gameId));
+        for (const draft of drafts) draftStore.put({ gameId, ...draft } satisfies DraftRow);
+      }
     });
   }
 
@@ -140,28 +152,54 @@ export class IndexedDbStore implements GameStore {
     return { window, bytes };
   }
 
+  async getDrafts(gameId: string): Promise<StoredDraft[]> {
+    const rows = await resultOf<DraftRow[]>(this.read(DRAFTS).getAll(this.all(gameId)));
+    return rows.map(toDraft);
+  }
+
+  async saveDraft(gameId: string, draft: StoredDraft): Promise<void> {
+    await this.write((transaction) => {
+      // The player can delete the game in a different tab. A draft must not stay alone.
+      const known = transaction.objectStore(GAMES).getKey(gameId);
+      known.onsuccess = () => {
+        if (known.result === undefined) return;
+        transaction.objectStore(DRAFTS).put({ gameId, ...draft } satisfies DraftRow);
+      };
+    });
+  }
+
+  async deleteDrafts(gameId: string, seat?: number): Promise<void> {
+    await this.write((transaction) => {
+      const key = seat === undefined ? this.all(gameId) : [gameId, seat];
+      transaction.objectStore(DRAFTS).delete(key);
+    });
+  }
+
   async load(gameId: string): Promise<SavedGame | null> {
     // One transaction gives one moment. All requests start before the first wait.
-    const transaction = this.db.transaction([GAMES, MESSAGES, SNAPSHOTS], 'readonly');
+    const transaction = this.db.transaction(ALL, 'readonly');
     const range = this.all(gameId);
-    const [game, messages, snapshots] = await Promise.all([
+    const [game, messages, snapshots, drafts] = await Promise.all([
       resultOf<GameRecord | undefined>(transaction.objectStore(GAMES).get(gameId)),
       resultOf<MessageRow[]>(transaction.objectStore(MESSAGES).getAll(range)),
       resultOf<SnapshotRow[]>(transaction.objectStore(SNAPSHOTS).getAll(range)),
+      resultOf<DraftRow[]>(transaction.objectStore(DRAFTS).getAll(range)),
     ]);
     if (game === undefined) return null;
     return {
       game,
       messages: messages.map(({ id, bytes }) => ({ id, bytes })),
       snapshots: snapshots.map(({ window, bytes }) => ({ window, bytes })),
+      drafts: drafts.map(toDraft),
     };
   }
 
   async deleteGame(gameId: string): Promise<void> {
     await this.write((transaction) => {
       transaction.objectStore(GAMES).delete(gameId);
-      transaction.objectStore(MESSAGES).delete(this.all(gameId));
-      transaction.objectStore(SNAPSHOTS).delete(this.all(gameId));
+      for (const name of [MESSAGES, SNAPSHOTS, DRAFTS]) {
+        transaction.objectStore(name).delete(this.all(gameId));
+      }
     });
   }
 
@@ -175,8 +213,7 @@ export class IndexedDbStore implements GameStore {
 
   /** `strict` asks the browser to put the data on the disk before it reports success. */
   private async write(change: (transaction: IDBTransaction) => void): Promise<void> {
-    const names = [GAMES, MESSAGES, SNAPSHOTS];
-    const transaction = this.db.transaction(names, 'readwrite', { durability: 'strict' });
+    const transaction = this.db.transaction(ALL, 'readwrite', { durability: 'strict' });
     const finished = done(transaction);
     try {
       change(transaction);
