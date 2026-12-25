@@ -379,3 +379,31 @@ Open after M3:
 - Not tested: Firefox, Safari, iOS, a screen reader, a physical phone.
 - The harness writes command output files to drive C:. Agents cannot
   redirect it.
+
+## 2026-12-25 M3 pushed; CI failed; M4 started
+
+- Commit `9e2819e` pushed. CI run 51848936485 failed in the browser tests.
+  The deploy did not run. The live site still serves M2.
+- Failure 1: `tests/e2e/orders.spec.ts` line 94. After "Go to the end" the
+  replay still shows "Day 1 of 7" after 5 s.
+- Failure 2: `tests/e2e/render.spec.ts` line 333, the `moveUnits` test. It
+  expects more than 5 frames in a slide and gets 3.
+- Both pass on this PC. GitHub runners have no GPU and draw WebGL in
+  software. The local run did not find this. The tests assumed fast frames.
+- Sent both faults to the M4 agents that own the files, as their first
+  task, with the order to reproduce with software WebGL and a slow CPU.
+
+M4 started with four Opus agents:
+
+- Track A, `src/engine`: combat, reserve reaction, victory, control
+  knowledge by side.
+- Track D, `data`: 1940 equipment data and the scenario "Sidi Barrani,
+  December 1940", from history sources only.
+- Track B, `src/ui`, `src/app`: attack orders, combat reports, unit detail,
+  victory panel, open M3 items.
+- Track C, `src/render`, `src/proto`, `src/store`, map tool: zoom
+  regression, start time, the false state text in the protocol, draft
+  orders in the store, missing map places.
+
+Rule from now on: before a push, run the browser tests one time with
+software WebGL and a slowed CPU, because CI has no GPU.
