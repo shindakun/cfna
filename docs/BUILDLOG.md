@@ -149,3 +149,16 @@ Checked and not from this project, left in place:
 
 Cannot move: Claude Code writes its own task output files to the C: temp
 folder. This project's scratch folder there does not exist.
+
+## 2026-12-25 Drive C: cleanup, part 2
+
+The owner ordered both deletions.
+
+- Deleted 136 Visual Studio installer folders from the C: temp folder. No
+  deletion failed. A check found none of the 136 still present.
+- Kept 17 folders with the same name pattern. They hold only small JSON
+  files and no installer files.
+- Deleted `C:\Users\layto\AppData\Local\ms-playwright` (Firefox, WebKit,
+  helper files, about 532 MB). No process ran from it. The Chromium build
+  for this project in `Z:\cache\ms-playwright` is in place.
+- Free space on C: is 35.8 GB. It was 12.0 GB before these two deletions.
