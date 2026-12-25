@@ -109,3 +109,22 @@ Known problems:
 - ESLint enforces the layer rule for `engine` only.
 - Not tested: Firefox, WebKit, a physical phone.
 - No licence file. The owner has not chosen a licence.
+
+## 2026-12-25 M0 exit met; M1 started
+
+- First commit `0f35671` pushed to `main`.
+- GitHub Pages turned on with build type `workflow` through the GitHub API.
+- CI run 51832389916: job `check` passed, job `deploy` passed.
+- `https://shindakun.github.io/cfna/` returns status 200 with the page
+  title "A Call for North Africa". Checked with a direct request.
+
+M1 started with three Opus agents in parallel:
+
+- Track A: `src/engine` kernel.
+- Track B: `src/proto` and `src/store`.
+- Track C: `tools/map`, `data/map`, `public/map`.
+
+Shared conventions sent to tracks A and C: direction 0 is east, then
+counter-clockwise; row 0 is north; odd rows shift east; terrain ids follow
+the list order in design 6.2; flag bits follow the table order in 6.4; the
+map file header is 10 bytes.
