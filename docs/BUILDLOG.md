@@ -227,3 +227,16 @@ Open after M1:
 - The app needs a credits screen for GeoNames, SoilGrids and HYDE.
 - Zero-byte `.tmp` files appeared in the C: temp folder during the agent
   runs. Their origin is not known.
+
+## 2026-12-25 M1 pushed; M2 started
+
+- Commit `3966efa` pushed. CI run 51836270958 passed, with deploy.
+- Wrote `src/render/api.ts`: the type contract between the map view and the
+  app. Both M2 tracks build against it.
+
+M2 started with two Opus agents in parallel:
+
+- Track A: `src/render`, the three.js map view on the real theatre map.
+- Track B: `src/ui` and `src/app`: UI shell, engine worker, the adapter
+  from the mail protocol to the real engine, and the M1 exit test that was
+  still open.
